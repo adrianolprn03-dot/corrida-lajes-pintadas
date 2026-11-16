@@ -20,12 +20,20 @@ import {
   UserCheck,
   ShieldAlert,
   Sparkles,
+  Download,
+  Filter,
 } from 'lucide-react';
 import jsQR from 'jsqr';
 import * as XLSX from 'xlsx';
 import { ShirtInventoryItem, ShirtSize, Registration } from '../../types';
-import { formatCPF, formatDateTimeBR, formatDateBR } from '../../lib/masks';
+import { formatCPF, formatPhone, formatDateTimeBR, formatDateBR } from '../../lib/masks';
 import { storageService } from '../../services/storage';
+import {
+  exportShirtsReportToExcel,
+  resolveAthleteGenderLabel,
+  resolveCategoryLabel,
+  sanitizeFormulaInjection,
+} from '../../lib/exportUtils';
 import {
   parseKitQrPayload,
   extractBibNumber,
@@ -93,6 +101,13 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const animFrameRef = useRef<number | null>(null);
+
+  // Shirt Report Filters (Relatório Nominal no Módulo de Camisas)
+  const [reportSizeFilter, setReportSizeFilter] = useState<ShirtSize | 'ALL'>('ALL');
+  const [reportGenderFilter, setReportGenderFilter] = useState<'ALL' | 'Masculino' | 'Feminino'>('ALL');
+  const [reportOriginFilter, setReportOriginFilter] = useState<'ALL' | 'LOCAL' | 'VISITANTE' | 'PCD'>('ALL');
+  const [reportStatusFilter, setReportStatusFilter] = useState<'CONFIRMED' | 'ALL_ACTIVE' | 'PENDING_KIT' | 'DELIVERED_KIT'>('CONFIRMED');
+  const [reportSearch, setReportSearch] = useState('');
 
   // Unpack PCD metadata helper
   const enrichAthleteRegistration = (reg: Registration): Registration => {
@@ -446,15 +461,17 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
     const rows = confirmedRegs.map((r, idx) => {
       const enriched = enrichAthleteRegistration(r);
       const age = calculateAthleteAge(r.athlete?.birthDate);
+      const isPcd = Boolean(enriched.isPcd || r.originType === 'PCD' || r.category?.startsWith('PCD_'));
       return {
         'Nº': idx + 1,
-        'Nome Completo do Atleta': r.athlete?.fullName || '',
+        'Nome Completo do Atleta': sanitizeFormulaInjection(r.athlete?.fullName || ''),
         'CPF': formatCPF(r.athlete?.cpf || ''),
+        'Sexo': resolveAthleteGenderLabel(r),
+        'Tamanho da Camisa': r.shirtSize,
+        'Camisa Guia (PCD)': enriched.hasGuide ? enriched.guideShirtSize || 'M' : '-',
         'Idade': age !== null ? `${age} anos${age < 18 ? ' (MENOR)' : ''}` : '',
         'Protocolo': r.protocol,
-        'Categoria': r.category.replace(/_/g, ' '),
-        'Tamanho Camisa': r.shirtSize,
-        'Camisa Guia (PCD)': enriched.hasGuide ? enriched.guideShirtSize || 'M' : '-',
+        'Categoria': resolveCategoryLabel(r, isPcd),
         'Nº de Peito': extractBibNumber(r.kitNotes) || '',
         'Situação do Kit': r.kitDelivered ? 'ENTREGUE' : 'PENDENTE',
         'Entregue Em': r.kitDeliveredAt ? formatDateTimeBR(r.kitDeliveredAt) : '',
@@ -464,9 +481,24 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
     });
 
     const ws = XLSX.utils.json_to_sheet(rows);
+    if (rows.length > 0) {
+      ws['!cols'] = Object.keys(rows[0]).map((key) => {
+        let maxLen = key.length;
+        for (const row of rows) {
+          const val = String((row as any)[key] || '');
+          if (val.length > maxLen) maxLen = val.length;
+        }
+        return { wch: Math.min(Math.max(maxLen + 3, 12), 42) };
+      });
+    }
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Checklist Entrega de Kits');
     XLSX.writeFile(wb, `Lista_Entrega_Kits_Lajes_Pintadas_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  // Exportar Relatório Completo de Camisas (Multi-Abas: Grade por Tamanho e Sexo, Categoria x Tamanho, Lista Nominal e Checklist)
+  const handleExportFullShirtsReport = () => {
+    exportShirtsReportToExcel(registrations, shirts, 'Relatorio_Camisas_Kits_LajesPintadas_2026');
   };
 
   // Recent deliveries list
@@ -1108,33 +1140,43 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
         )}
       </div>
 
-      {/* SECTION 2: Relatório de Demanda de Camisas por Tamanho (Sob Demanda) */}
+      {/* SECTION 2: Relatório de Demanda de Camisas por Tamanho e Sexo (Sob Demanda) */}
       <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
               <Shirt className="w-6 h-6" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-base font-bold text-slate-800 uppercase tracking-tight">
-                  Demanda de Camisas por Tamanho (Sob Demanda)
+                  Relatório Geral de Camisas por Tamanho e Sexo
                 </h3>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
-                  Produção por Demanda
+                  Produção Sob Demanda
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                As camisas são contabilizadas sob demanda conforme as inscrições realizadas (sem trava de estoque por tamanho). Abaixo está a relação exata por tamanho para confecção e entrega.
+                Grade consolidada para confecção e controle de entrega separada por Tamanho (PP ao XG), Sexo (Masculino/Feminino) e Guias PCD.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
+              onClick={handleExportFullShirtsReport}
+              className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold transition shadow-sm shadow-emerald-600/20 cursor-pointer"
+              title="Baixar planilha Excel completa com 4 abas: Grade por Tamanho e Sexo, Categoria x Tamanho, Relação Nominal por Tamanho e Checklist de Entrega"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Exportar Relatório de Camisas (.xlsx)</span>
+            </button>
+
+            <button
               onClick={handleReconcileStock}
               disabled={isReconciling}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 disabled:opacity-50 text-slate-800 rounded-xl text-xs font-bold transition shadow-2xs"
+              className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 disabled:opacity-50 text-slate-800 rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer"
               title="Auditar inscrições confirmadas e pendentes no banco e sincronizar contadores reais"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isReconciling ? 'animate-spin text-orange-600' : 'text-slate-600'}`} />
@@ -1144,7 +1186,7 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
             <div className="flex items-center bg-slate-100 p-1 rounded-2xl border border-slate-200 shrink-0">
               <button
                 onClick={() => setStockView('local')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                   stockView === 'local'
                     ? 'bg-orange-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1156,7 +1198,7 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
 
               <button
                 onClick={() => setStockView('visitor')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                   stockView === 'visitor'
                     ? 'bg-orange-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1168,7 +1210,7 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
 
               <button
                 onClick={() => setStockView('total')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                   stockView === 'total'
                     ? 'bg-orange-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1190,7 +1232,7 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
           </div>
         )}
 
-        {/* Cálculo de Demanda Real por Tamanho a partir das Inscrições */}
+        {/* Cálculo de Demanda Real por Tamanho e Sexo a partir das Inscrições */}
         {(() => {
           const sizesOrder: ShirtSize[] = ['PP', 'P', 'M', 'G', 'GG', 'XG'];
           const nowMs = Date.now();
@@ -1206,32 +1248,40 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
           });
 
           const demandBySize = sizesOrder.map((sz) => {
-            let confirmed = 0;
+            let confMasc = 0;
+            let confFem = 0;
+            let confGuide = 0;
             let reserved = 0;
             let delivered = 0;
 
             for (const reg of filteredRegs) {
-              const isConf = reg.status === 'CONFIRMED';
+              const enriched = enrichAthleteRegistration(reg);
+              const isFem = resolveAthleteGenderLabel(enriched) === 'Feminino';
+              const isConf = enriched.status === 'CONFIRMED';
               const isRes =
-                reg.status === 'RESERVED' &&
-                (!reg.reservationExpiresAt || new Date(reg.reservationExpiresAt).getTime() > nowMs);
-              if (reg.shirtSize === sz) {
+                enriched.status === 'RESERVED' &&
+                (!enriched.reservationExpiresAt || new Date(enriched.reservationExpiresAt).getTime() > nowMs);
+
+              if (enriched.shirtSize === sz) {
                 if (isConf) {
-                  confirmed++;
-                  if (reg.kitDelivered) delivered++;
+                  if (isFem) confFem++;
+                  else confMasc++;
+                  if (enriched.kitDelivered) delivered++;
                 } else if (isRes) {
                   reserved++;
                 }
               }
-              if (reg.hasGuide && reg.guideShirtSize === sz) {
+              if (enriched.hasGuide && enriched.guideShirtSize === sz) {
                 if (isConf) {
-                  confirmed++;
-                  if (reg.kitDelivered) delivered++;
+                  confGuide++;
+                  if (enriched.kitDelivered) delivered++;
                 } else if (isRes) {
                   reserved++;
                 }
               }
             }
+
+            let confirmed = confMasc + confFem + confGuide;
 
             if (registrations.length === 0 && stockView === 'total') {
               const sItem = shirts.find((s) => s.size === sz);
@@ -1243,6 +1293,9 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
 
             return {
               size: sz,
+              confMasc,
+              confFem,
+              confGuide,
               confirmed,
               reserved,
               totalDemand: confirmed + reserved,
@@ -1251,20 +1304,38 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
             };
           });
 
+          const sumConfMasc = demandBySize.reduce((acc, d) => acc + d.confMasc, 0);
+          const sumConfFem = demandBySize.reduce((acc, d) => acc + d.confFem, 0);
+          const sumConfGuide = demandBySize.reduce((acc, d) => acc + d.confGuide, 0);
           const sumConfirmed = demandBySize.reduce((acc, d) => acc + d.confirmed, 0);
           const sumReserved = demandBySize.reduce((acc, d) => acc + d.reserved, 0);
           const sumTotalDemand = sumConfirmed + sumReserved;
           const sumDelivered = demandBySize.reduce((acc, d) => acc + d.delivered, 0);
+          const sumPendingDelivery = demandBySize.reduce((acc, d) => acc + d.pendingDelivery, 0);
 
           return (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                 <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-2xl">
                   <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider block">
                     Confirmadas (Pagas)
                   </span>
                   <span className="text-xl font-black text-emerald-700">{sumConfirmed}</span>
-                  <span className="text-[10px] text-emerald-600 block">camisas para entrega</span>
+                  <span className="text-[10px] text-emerald-600 block">total p/ confecção</span>
+                </div>
+                <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-2xl">
+                  <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wider block">
+                    Confirmadas Masc.
+                  </span>
+                  <span className="text-xl font-black text-blue-700">{sumConfMasc}</span>
+                  <span className="text-[10px] text-blue-600 block">atletas masculino</span>
+                </div>
+                <div className="p-3 bg-pink-50/70 border border-pink-200 rounded-2xl">
+                  <span className="text-[10px] font-bold text-pink-700 uppercase tracking-wider block">
+                    Confirmadas Fem.
+                  </span>
+                  <span className="text-xl font-black text-pink-700">{sumConfFem}</span>
+                  <span className="text-[10px] text-pink-600 block">atletas feminino</span>
                 </div>
                 <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-2xl">
                   <span className="text-[10px] font-bold text-amber-700 uppercase tracking-wider block">
@@ -1275,17 +1346,17 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
                 </div>
                 <div className="p-3 bg-orange-50/70 border border-orange-200 rounded-2xl">
                   <span className="text-[10px] font-bold text-orange-700 uppercase tracking-wider block">
-                    Demanda Total Solicitada
+                    Demanda Total
                   </span>
                   <span className="text-xl font-black text-orange-600">{sumTotalDemand}</span>
                   <span className="text-[10px] text-orange-500 block">confirmadas + reservadas</span>
                 </div>
-                <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-2xl">
-                  <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wider block">
+                <div className="p-3 bg-slate-100 border border-slate-200 rounded-2xl">
+                  <span className="text-[10px] font-bold text-slate-700 uppercase tracking-wider block">
                     Kits Já Entregues
                   </span>
-                  <span className="text-xl font-black text-blue-700">{sumDelivered}</span>
-                  <span className="text-[10px] text-blue-600 block">retirados pelos atletas</span>
+                  <span className="text-xl font-black text-slate-900">{sumDelivered}</span>
+                  <span className="text-[10px] text-slate-500 block">faltam {sumPendingDelivery} retirar</span>
                 </div>
               </div>
 
@@ -1301,56 +1372,517 @@ export const AdminShirtsAndKits: React.FC<AdminShirtsAndKitsProps> = ({
                 </div>
               )}
 
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto border border-slate-200 rounded-2xl">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider border-b border-slate-200">
                     <tr>
                       <th className="py-3 px-4">Tamanho</th>
-                      <th className="py-3 px-4">Confirmadas (Pagas)</th>
-                      <th className="py-3 px-4">Reservadas (Pix)</th>
+                      <th className="py-3 px-4 text-blue-700"> ♂ Masc. (Pagas)</th>
+                      <th className="py-3 px-4 text-pink-700">♀ Fem. (Pagas)</th>
+                      <th className="py-3 px-4 text-purple-700">Guias PCD</th>
+                      <th className="py-3 px-4 text-emerald-700">Total Confirmadas</th>
+                      <th className="py-3 px-4 text-amber-700">Reservadas (Pix)</th>
                       <th className="py-3 px-4">Demanda Total</th>
                       <th className="py-3 px-4">Kits Entregues</th>
                       <th className="py-3 px-4">Faltam Entregar</th>
-                      <th className="py-3 px-4">Modalidade</th>
+                      <th className="py-3 px-4 text-right">Relação Nominal</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {demandBySize.map((row) => (
                       <tr key={row.size} className="hover:bg-slate-50/70 transition">
-                        <td className="py-3.5 px-4 font-black text-sm text-slate-900">
+                        <td className="py-3 px-4 font-black text-sm text-slate-900">
                           <span className="w-8 h-8 rounded-xl bg-orange-600 text-white flex items-center justify-center shadow-sm font-bold">
                             {row.size}
                           </span>
                         </td>
-                        <td className="py-3.5 px-4 font-extrabold text-sm text-emerald-700">
+                        <td className="py-3 px-4 font-bold text-blue-700">
+                          {row.confMasc}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-pink-700">
+                          {row.confFem}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-purple-700">
+                          {row.confGuide}
+                        </td>
+                        <td className="py-3 px-4 font-extrabold text-sm text-emerald-700 bg-emerald-50/40">
                           {row.confirmed}
                         </td>
-                        <td className="py-3.5 px-4 font-semibold text-amber-600">
+                        <td className="py-3 px-4 font-semibold text-amber-600">
                           {row.reserved}
                         </td>
-                        <td className="py-3.5 px-4 font-black text-sm text-slate-900">
+                        <td className="py-3 px-4 font-black text-sm text-slate-900">
                           {row.totalDemand}
                         </td>
-                        <td className="py-3.5 px-4 font-semibold text-blue-700">
+                        <td className="py-3 px-4 font-semibold text-blue-700">
                           {row.delivered}
                         </td>
-                        <td className="py-3.5 px-4 font-semibold text-slate-700">
+                        <td className="py-3 px-4 font-semibold text-slate-700">
                           {row.pendingDelivery}
                         </td>
-                        <td className="py-3.5 px-4">
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                            Sob Demanda (Livre)
-                          </span>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReportSizeFilter(row.size);
+                              const el = document.getElementById('shirt-nominal-report-section');
+                              if (el) el.scrollIntoView({ behavior: 'smooth' });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-orange-100 text-slate-700 hover:text-orange-700 font-bold text-[11px] transition cursor-pointer"
+                          >
+                            Ver Atletas ({row.confirmed})
+                          </button>
                         </td>
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot className="bg-slate-900 text-white font-black text-xs">
+                    <tr>
+                      <td className="py-3.5 px-4 uppercase tracking-wider">TOTAL GERAL</td>
+                      <td className="py-3.5 px-4 text-sky-300">{sumConfMasc}</td>
+                      <td className="py-3.5 px-4 text-pink-300">{sumConfFem}</td>
+                      <td className="py-3.5 px-4 text-purple-300">{sumConfGuide}</td>
+                      <td className="py-3.5 px-4 text-emerald-400 text-sm">{sumConfirmed}</td>
+                      <td className="py-3.5 px-4 text-amber-300">{sumReserved}</td>
+                      <td className="py-3.5 px-4 text-orange-400 text-sm">{sumTotalDemand}</td>
+                      <td className="py-3.5 px-4 text-sky-300">{sumDelivered}</td>
+                      <td className="py-3.5 px-4 text-slate-200">{sumPendingDelivery}</td>
+                      <td className="py-3.5 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setReportSizeFilter('ALL')}
+                          className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] font-bold transition cursor-pointer"
+                        >
+                          Ver Todos
+                        </button>
+                      </td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             </>
           );
         })()}
       </div>
+
+      {/* SECTION 3: Relatório Nominal Detalhado de Camisas (Por Tamanho, Sexo e Situação) */}
+      {(() => {
+        const sizesOrder: ShirtSize[] = ['PP', 'P', 'M', 'G', 'GG', 'XG'];
+        const nowMs = Date.now();
+
+        interface NominalShirtEntry {
+          id: string;
+          reg: Registration;
+          size: ShirtSize;
+          gender: 'Masculino' | 'Feminino';
+          role: 'ATLETA' | 'GUIA_PCD';
+          personName: string;
+          cpf: string;
+          phone: string;
+          protocol: string;
+          categoryLabel: string;
+          originGroup: 'LOCAL' | 'VISITANTE' | 'PCD';
+          cityState: string;
+          status: string;
+          kitDelivered: boolean;
+          kitDeliveredAt?: string | null;
+          kitDeliveredBy?: string | null;
+        }
+
+        const allEntries: NominalShirtEntry[] = [];
+
+        for (const r of registrations) {
+          const isConf = r.status === 'CONFIRMED';
+          const isRes =
+            r.status === 'RESERVED' &&
+            (!r.reservationExpiresAt || new Date(r.reservationExpiresAt).getTime() > nowMs);
+
+          if (!isConf && !isRes) continue;
+
+          const enriched = enrichAthleteRegistration(r);
+          const isPcd = Boolean(
+            enriched.isPcd ||
+            enriched.originType === 'PCD' ||
+            enriched.category?.startsWith('PCD_')
+          );
+          const isLocal =
+            enriched.originType === 'CASA' ||
+            enriched.originType === 'LOCAL' ||
+            enriched.category?.includes('LOCAL') ||
+            enriched.category?.includes('CASA');
+
+          const genderLabel = resolveAthleteGenderLabel(enriched);
+          const catLabel = resolveCategoryLabel(enriched, isPcd);
+          const originGroup: 'LOCAL' | 'VISITANTE' | 'PCD' = isPcd ? 'PCD' : isLocal ? 'LOCAL' : 'VISITANTE';
+
+          allEntries.push({
+            id: `${r.id}-athlete`,
+            reg: enriched,
+            size: (enriched.shirtSize || 'M') as ShirtSize,
+            gender: genderLabel,
+            role: 'ATLETA',
+            personName: enriched.athlete?.fullName || 'N/A',
+            cpf: enriched.athlete?.cpf || '',
+            phone: enriched.athlete?.phone || '',
+            protocol: enriched.protocol,
+            categoryLabel: catLabel,
+            originGroup,
+            cityState: `${enriched.athlete?.city || ''}/${enriched.athlete?.state || ''}`,
+            status: enriched.status,
+            kitDelivered: Boolean(enriched.kitDelivered),
+            kitDeliveredAt: enriched.kitDeliveredAt,
+            kitDeliveredBy: enriched.kitDeliveredBy,
+          });
+
+          if (enriched.hasGuide) {
+            allEntries.push({
+              id: `${r.id}-guide`,
+              reg: enriched,
+              size: (enriched.guideShirtSize || 'M') as ShirtSize,
+              gender: genderLabel,
+              role: 'GUIA_PCD',
+              personName: `${enriched.guideName || 'Guia PCD'} (Guia de ${enriched.athlete?.fullName || 'PCD'})`,
+              cpf: enriched.guideCpf || '',
+              phone: enriched.guidePhone || '',
+              protocol: enriched.protocol,
+              categoryLabel: 'Atleta-Guia PCD (Cortesia)',
+              originGroup: 'PCD',
+              cityState: `${enriched.athlete?.city || ''}/${enriched.athlete?.state || ''}`,
+              status: enriched.status,
+              kitDelivered: Boolean(enriched.kitDelivered),
+              kitDeliveredAt: enriched.kitDeliveredAt,
+              kitDeliveredBy: enriched.kitDeliveredBy,
+            });
+          }
+        }
+
+        // Aplicar filtros do relatório nominal
+        const normReportSearch = normalizeSearchText(reportSearch);
+        const filteredEntries = allEntries
+          .filter((item) => {
+            if (reportStatusFilter === 'CONFIRMED' && item.status !== 'CONFIRMED') return false;
+            if (reportStatusFilter === 'PENDING_KIT' && (item.status !== 'CONFIRMED' || item.kitDelivered)) return false;
+            if (reportStatusFilter === 'DELIVERED_KIT' && !item.kitDelivered) return false;
+            if (reportSizeFilter !== 'ALL' && item.size !== reportSizeFilter) return false;
+            if (reportGenderFilter !== 'ALL' && item.gender !== reportGenderFilter) return false;
+            if (reportOriginFilter !== 'ALL' && item.originGroup !== reportOriginFilter) return false;
+
+            if (normReportSearch) {
+              const matchName = normalizeSearchText(item.personName).includes(normReportSearch);
+              const matchProto = normalizeSearchText(item.protocol).includes(normReportSearch);
+              const matchCpf = item.cpf.replace(/\D/g, '').includes(normReportSearch.replace(/\D/g, ''));
+              if (!matchName && !matchProto && !(normReportSearch.replace(/\D/g, '').length >= 2 && matchCpf)) {
+                return false;
+              }
+            }
+            return true;
+          })
+          .sort((a, b) => {
+            const idxA = sizesOrder.indexOf(a.size);
+            const idxB = sizesOrder.indexOf(b.size);
+            if (idxA !== idxB) return idxA - idxB;
+            return a.personName.localeCompare(b.personName);
+          });
+
+        const handleExportFilteredShirtsList = () => {
+          const rows = filteredEntries.map((item, index) => ({
+            'Nº': index + 1,
+            'Tamanho da Camisa': item.size,
+            'Sexo': item.gender,
+            'Tipo': item.role === 'GUIA_PCD' ? 'Guia PCD' : 'Atleta Titular',
+            'Nome Completo': sanitizeFormulaInjection(item.personName),
+            'CPF': item.cpf ? formatCPF(item.cpf) : '-',
+            'Protocolo': item.protocol,
+            'Categoria': item.categoryLabel,
+            'Cidade/UF': item.cityState,
+            'WhatsApp': item.phone ? formatPhone(item.phone) : '-',
+            'Situação Inscrição': item.status === 'CONFIRMED' ? 'Confirmada (Paga)' : 'Reservada (Aguard. Pix)',
+            'Status do Kit': item.kitDelivered ? 'ENTREGUE' : 'PENDENTE',
+            'Entregue Em': item.kitDeliveredAt ? formatDateTimeBR(item.kitDeliveredAt) : '-',
+            'Atendente': item.kitDeliveredBy || '-',
+          }));
+
+          const ws = XLSX.utils.json_to_sheet(rows);
+          if (rows.length > 0) {
+            ws['!cols'] = Object.keys(rows[0]).map((key) => {
+              let maxLen = key.length;
+              for (const r of rows) {
+                const val = String((r as any)[key] || '');
+                if (val.length > maxLen) maxLen = val.length;
+              }
+              return { wch: Math.min(Math.max(maxLen + 3, 12), 42) };
+            });
+          }
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, ws, 'Relação de Camisas');
+          const suffix = reportSizeFilter !== 'ALL' ? `_Tam_${reportSizeFilter}` : '';
+          XLSX.writeFile(wb, `Relacao_Nominal_Camisas${suffix}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+        };
+
+        return (
+          <div id="shirt-nominal-report-section" className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-slate-900 text-orange-400 flex items-center justify-center shrink-0">
+                  <FileSpreadsheet className="w-6 h-6" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900 uppercase tracking-tight">
+                      Relatório Nominal de Camisas (Por Tamanho, Sexo e Categoria)
+                    </h3>
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-orange-100 text-orange-800">
+                      {filteredEntries.length} camisa(s) listada(s)
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Filtre por tamanho (PP ao XG), sexo ou status de retirada e exporte a listagem nominal pronta em Excel.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportFilteredShirtsList}
+                  disabled={filteredEntries.length === 0}
+                  className="flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-xl text-xs font-extrabold transition shadow-sm cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-orange-400" />
+                  <span>
+                    Exportar Lista Filtrada ({filteredEntries.length}) em Excel
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Barra de Filtros do Relatório de Camisas */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              {/* Busca Textual */}
+              <div className="lg:col-span-2">
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                  Pesquisar Atleta / CPF / Protocolo
+                </label>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={reportSearch}
+                    onChange={(e) => setReportSearch(e.target.value)}
+                    placeholder="Nome do atleta, CPF ou protocolo..."
+                    className="w-full pl-9 pr-8 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  />
+                  {reportSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setReportSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Filtro de Sexo */}
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                  Sexo / Gênero
+                </label>
+                <select
+                  value={reportGenderFilter}
+                  onChange={(e) => setReportGenderFilter(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                  <option value="ALL">Todos (Masc. + Fem.)</option>
+                  <option value="Masculino">♂ Masculino</option>
+                  <option value="Feminino">♀ Feminino</option>
+                </select>
+              </div>
+
+              {/* Filtro de Origem */}
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                  Categoria / Origem
+                </label>
+                <select
+                  value={reportOriginFilter}
+                  onChange={(e) => setReportOriginFilter(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                  <option value="ALL">Todas as Categorias</option>
+                  <option value="LOCAL">🏠 Local (Casa)</option>
+                  <option value="VISITANTE">🌐 Visitante</option>
+                  <option value="PCD">♿ PCD & Guias</option>
+                </select>
+              </div>
+
+              {/* Filtro de Situação */}
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                  Situação da Camisa / Kit
+                </label>
+                <select
+                  value={reportStatusFilter}
+                  onChange={(e) => setReportStatusFilter(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                  <option value="CONFIRMED">Confirmadas (Pagas)</option>
+                  <option value="PENDING_KIT">⏳ Faltam Retirar Kit</option>
+                  <option value="DELIVERED_KIT">✅ Kits Já Entregues</option>
+                  <option value="ALL_ACTIVE">Confirmadas + Reservadas</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Seletor Rápido por Tamanho de Camisa com Contadores */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold text-slate-500 uppercase mr-1 flex items-center gap-1">
+                <Filter className="w-3.5 h-3.5 text-orange-600" />
+                Tamanho:
+              </span>
+              {(['ALL', 'PP', 'P', 'M', 'G', 'GG', 'XG'] as const).map((sz) => {
+                const countForSize = allEntries.filter((item) => {
+                  if (reportStatusFilter === 'CONFIRMED' && item.status !== 'CONFIRMED') return false;
+                  if (reportStatusFilter === 'PENDING_KIT' && (item.status !== 'CONFIRMED' || item.kitDelivered)) return false;
+                  if (reportStatusFilter === 'DELIVERED_KIT' && !item.kitDelivered) return false;
+                  if (reportGenderFilter !== 'ALL' && item.gender !== reportGenderFilter) return false;
+                  if (reportOriginFilter !== 'ALL' && item.originGroup !== reportOriginFilter) return false;
+                  if (sz !== 'ALL' && item.size !== sz) return false;
+                  return true;
+                }).length;
+
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setReportSizeFilter(sz)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer ${
+                      reportSizeFilter === sz
+                        ? 'bg-orange-600 text-white shadow-sm'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
+                    }`}
+                  >
+                    <span>{sz === 'ALL' ? 'Todos os Tamanhos' : `Tam. ${sz}`}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                        reportSizeFilter === sz ? 'bg-white/25 text-white' : 'bg-white text-slate-600'
+                      }`}
+                    >
+                      {countForSize}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Tabela Nominal */}
+            <div className="overflow-x-auto border border-slate-200 rounded-2xl max-h-[480px] overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider border-b border-slate-200 sticky top-0 z-10">
+                  <tr>
+                    <th className="py-3 px-3.5">Nº</th>
+                    <th className="py-3 px-3.5">Camisa</th>
+                    <th className="py-3 px-3.5">Sexo</th>
+                    <th className="py-3 px-3.5">Atleta / Guia</th>
+                    <th className="py-3 px-3.5">Protocolo</th>
+                    <th className="py-3 px-3.5">Categoria / Cidade</th>
+                    <th className="py-3 px-3.5">Inscrição</th>
+                    <th className="py-3 px-3.5">Retirada do Kit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredEntries.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-slate-400 font-medium">
+                        Nenhuma camisa encontrada para os filtros selecionados.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredEntries.map((item, idx) => (
+                      <tr key={item.id} className="hover:bg-slate-50/80 transition">
+                        <td className="py-3 px-3.5 font-mono text-slate-400 font-bold">
+                          {idx + 1}
+                        </td>
+                        <td className="py-3 px-3.5">
+                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-slate-900 text-white font-black text-xs shadow-2xs">
+                            {item.size}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              item.gender === 'Feminino'
+                                ? 'bg-pink-50 text-pink-700 border border-pink-200'
+                                : 'bg-blue-50 text-blue-700 border border-blue-200'
+                            }`}
+                          >
+                            {item.gender === 'Feminino' ? '♀ Feminino' : '♂ Masculino'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3.5">
+                          <div className="font-bold text-slate-900">{item.personName}</div>
+                          <div className="text-[11px] text-slate-500">
+                            CPF: {item.cpf ? formatCPF(item.cpf) : 'Não informado'}
+                            {item.role === 'GUIA_PCD' && (
+                              <span className="ml-2 px-1.5 py-0.2 rounded bg-purple-100 text-purple-800 font-bold text-[9px] uppercase">
+                                Guia PCD
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3.5 font-mono font-bold text-orange-700">
+                          {item.protocol}
+                        </td>
+                        <td className="py-3 px-3.5">
+                          <div className="font-bold text-slate-800">{item.categoryLabel}</div>
+                          <div className="text-[11px] text-slate-500">{item.cityState}</div>
+                        </td>
+                        <td className="py-3 px-3.5">
+                          {item.status === 'CONFIRMED' ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                              ✓ Confirmada
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                              ⏳ Reservada
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3.5">
+                          {item.kitDelivered ? (
+                            <div>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                Entregue
+                              </span>
+                              {item.kitDeliveredAt && (
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  {formatDateTimeBR(item.kitDeliveredAt)}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSelectAthleteForKit(item.reg);
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 font-bold text-[10px] transition cursor-pointer"
+                            >
+                              Selecionar p/ Baixa
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Batch Stock Edit Modal */}
       {isBatchModalOpen && (

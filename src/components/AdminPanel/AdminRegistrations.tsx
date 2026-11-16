@@ -350,6 +350,7 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
     try {
       const res = await fetch('/api/admin-registrations', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'batch-resend-casa', forceAll }),
       });
@@ -381,7 +382,19 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
       return;
     }
 
-    if (!window.confirm(`Deseja enviar o e-mail de confirmação oficial com protocolo e código de acesso para ${reg.athlete?.fullName} (${targetEmail})?`)) {
+    if (reg.status === 'IN_REVIEW') {
+      alert('Esta inscrição está Em Auditoria (IN_REVIEW). Altere a situação para CONFIRMED ou CANCELLED em "Editar" antes de enviar um comunicado por e-mail.');
+      return;
+    }
+
+    const isCancelledStatus = ['CANCELLED', 'REFUNDED', 'EXPIRED'].includes(reg.status);
+    const confirmPrompt = isCancelledStatus
+      ? `Deseja enviar o e-mail oficial de CANCELAMENTO DE VAGA para ${reg.athlete?.fullName} (${targetEmail})?`
+      : reg.status === 'RESERVED'
+        ? `Deseja enviar o e-mail de PRÉ-RESERVA com protocolo e código de acesso para ${reg.athlete?.fullName} (${targetEmail})?`
+        : `Deseja enviar o e-mail de confirmação oficial com protocolo e código de acesso para ${reg.athlete?.fullName} (${targetEmail})?`;
+
+    if (!window.confirm(confirmPrompt)) {
       return;
     }
 
@@ -391,6 +404,7 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
     try {
       const res = await fetch('/api/admin-registrations', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'resend-email',
@@ -401,12 +415,12 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Falha ao disparar e-mail de confirmação.');
+        throw new Error(data.error || 'Falha ao disparar e-mail.');
       }
 
       setActionMessage({
         type: 'success',
-        text: `✓ E-mail oficial de confirmação enviado com sucesso para ${targetEmail}!`,
+        text: data.message ? `✓ ${data.message}` : `✓ E-mail oficial enviado com sucesso para ${targetEmail}!`,
       });
       setEmailSentSuccess(true);
       setTimeout(() => setEmailSentSuccess(false), 4000);
@@ -432,6 +446,7 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
     try {
       const res = await fetch('/api/admin-registrations', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'resend-email',
@@ -580,11 +595,11 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
         operator: operatorName,
       };
 
-      await storageService.updateRegistration(editingReg.id, updates);
+      const updateResult = await storageService.updateRegistration(editingReg.id, updates);
 
       setActionMessage({
         type: 'success',
-        text: `Inscrição ${editingReg.protocol} (${editFormData.fullName}) atualizada com sucesso no banco de dados!`,
+        text: updateResult?.message || `Inscrição ${editingReg.protocol} (${editFormData.fullName}) atualizada com sucesso no banco de dados!`,
       });
       setEditingReg(null);
       if (selectedReg && selectedReg.id === editingReg.id) {
@@ -769,8 +784,8 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
 
             <button
               onClick={handleExportExcel}
-              className="flex items-center gap-2 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
-              title="Exportar planilha Excel sanitizada contra injeção de fórmulas (CWE-1236)"
+              className="flex items-center gap-2 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
+              title="Exportar planilha Excel completa com Sexo, Tamanho da Camisa, Categoria e abas de resumo por camisa e aptos"
             >
               <FileSpreadsheet className="w-4 h-4" />
               <span>Exportar Excel (.xlsx)</span>
@@ -961,9 +976,12 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
                 filteredRegistrations.map((reg) => {
                   const isConfirmed = reg.status === 'CONFIRMED';
                   const isReserved = reg.status === 'RESERVED';
+                  const isCancelledLike = ['CANCELLED', 'REFUNDED', 'EXPIRED'].includes(reg.status);
                   const isCasa = reg.originType === 'CASA';
                   const isPresential = reg.channel === 'PRESENCIAL_PREFEITURA';
-                  const hasEmailSent = reg.kitNotes?.includes('CONFIRMATION_EMAIL_SENT:true');
+                  const hasEmailSent = isCancelledLike
+                    ? reg.kitNotes?.includes('CANCELLATION_EMAIL_SENT:true')
+                    : reg.kitNotes?.includes('CONFIRMATION_EMAIL_SENT:true');
 
                   return (
                     <tr key={reg.id} className="group hover:bg-slate-50/80 transition">
@@ -979,13 +997,20 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
                         </div>
                         <div className="mt-1 flex items-center gap-1">
                           {hasEmailSent ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200" title={`E-mail enviado para ${reg.athlete?.email}`}>
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                                isCancelledLike
+                                  ? 'text-rose-700 bg-rose-50 border-rose-200'
+                                  : 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                              }`}
+                              title={`E-mail enviado para ${reg.athlete?.email}`}
+                            >
                               <Check className="w-2.5 h-2.5" />
-                              <span>E-mail Enviado</span>
+                              <span>{isCancelledLike ? 'Cancelamento Enviado' : 'E-mail Enviado'}</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200" title="Envio de e-mail ainda não registrado">
-                              <span>⏳ E-mail Pendente</span>
+                              <span>{isCancelledLike ? '⏳ Cancelamento Pendente' : '⏳ E-mail Pendente'}</span>
                             </span>
                           )}
                         </div>
@@ -1227,7 +1252,18 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
                       <span className="text-slate-500 block text-[11px] font-bold">E-mail para Notificações & Comprovante:</span>
                       <span className="font-bold text-slate-900 text-xs block">{selectedReg.athlete?.email || 'Nenhum e-mail cadastrado'}</span>
                       <div className="mt-1">
-                        {selectedReg.kitNotes?.includes('CONFIRMATION_EMAIL_SENT:true') ? (
+                        {['CANCELLED', 'REFUNDED', 'EXPIRED'].includes(selectedReg.status) ? (
+                          selectedReg.kitNotes?.includes('CANCELLATION_EMAIL_SENT:true') ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200">
+                              <Check className="w-3 h-3 text-rose-600" />
+                              <span>E-mail de cancelamento enviado</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                              <span>⏳ E-mail de cancelamento ainda não enviado</span>
+                            </span>
+                          )
+                        ) : selectedReg.kitNotes?.includes('CONFIRMATION_EMAIL_SENT:true') ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
                             <Check className="w-3 h-3 text-emerald-600" />
                             <span>E-mail de confirmação enviado</span>
@@ -2085,26 +2121,75 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
                   </div>
                 </div>
 
-                {/* Section 6: Notificação por E-mail */}
-                <div className="p-4 bg-sky-50 border border-sky-200 rounded-2xl flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <Mail className="w-5 h-5 text-sky-600 shrink-0" />
-                    <div>
-                      <div className="font-bold text-xs text-sky-950">
-                        Enviar e-mail com os dados corrigidos ao atleta
+                {/* Section 6: Notificação por E-mail coerente com a situação selecionada */}
+                {(() => {
+                  const isCancelEdit = ['CANCELLED', 'REFUNDED', 'EXPIRED'].includes(editFormData.status);
+                  const isInReviewEdit = editFormData.status === 'IN_REVIEW';
+                  const isReservedEdit = editFormData.status === 'RESERVED';
+                  const boxClasses = isCancelEdit
+                    ? 'bg-rose-50 border-rose-200'
+                    : isInReviewEdit
+                      ? 'bg-amber-50 border-amber-200'
+                      : 'bg-sky-50 border-sky-200';
+                  const iconClasses = isCancelEdit
+                    ? 'text-rose-600'
+                    : isInReviewEdit
+                      ? 'text-amber-600'
+                      : 'text-sky-600';
+                  const titleClasses = isCancelEdit
+                    ? 'text-rose-950'
+                    : isInReviewEdit
+                      ? 'text-amber-950'
+                      : 'text-sky-950';
+                  const subClasses = isCancelEdit
+                    ? 'text-rose-800'
+                    : isInReviewEdit
+                      ? 'text-amber-800'
+                      : 'text-sky-700';
+
+                  return (
+                    <div className={`p-4 border rounded-2xl flex items-center justify-between gap-3 ${boxClasses}`}>
+                      <div className="flex items-center gap-3">
+                        <Mail className={`w-5 h-5 shrink-0 ${iconClasses}`} />
+                        <div>
+                          <div className={`font-bold text-xs ${titleClasses}`}>
+                            {isCancelEdit
+                              ? 'Enviar e-mail de cancelamento de vaga ao atleta'
+                              : isInReviewEdit
+                                ? 'Comprovante de confirmação bloqueado enquanto Em Auditoria'
+                                : isReservedEdit
+                                  ? 'Enviar e-mail atualizado de pré-reserva ao atleta'
+                                  : 'Enviar e-mail com os dados corrigidos ao atleta'}
+                          </div>
+                          <div className={`text-[11px] ${subClasses}`}>
+                            {isCancelEdit ? (
+                              <>
+                                Dispara comunicado oficial informando o cancelamento da inscrição, devolução da vaga e anulação do comprovante anterior para <strong>{editFormData.email || 'o atleta'}</strong>.
+                              </>
+                            ) : isInReviewEdit ? (
+                              <>Nenhum comprovante com QR Code será disparado enquanto a situação estiver como Em Auditoria.</>
+                            ) : isReservedEdit ? (
+                              <>
+                                Dispara e-mail de pré-reserva (aguardando pagamento) atualizado com protocolo e código de acesso para <strong>{editFormData.email || 'o atleta'}</strong>.
+                              </>
+                            ) : (
+                              <>
+                                Dispara e-mail de confirmação atualizado com protocolo, código de acesso, sexo, categoria e camisa para <strong>{editFormData.email || 'o atleta'}</strong>.
+                              </>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-[11px] text-sky-700">
-                        Dispara e-mail de confirmação atualizado com protocolo, código de acesso, sexo, categoria e camisa para <strong>{editFormData.email || 'o atleta'}</strong>.
-                      </div>
+                      <input
+                        type="checkbox"
+                        checked={isInReviewEdit ? false : editFormData.sendNotificationEmail}
+                        disabled={isInReviewEdit}
+                        onChange={(e) => setEditFormData({ ...editFormData, sendNotificationEmail: e.target.checked })}
+                        className="w-5 h-5 text-sky-600 rounded border-sky-300 focus:ring-sky-500 cursor-pointer disabled:opacity-40"
+                      />
                     </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={editFormData.sendNotificationEmail}
-                    onChange={(e) => setEditFormData({ ...editFormData, sendNotificationEmail: e.target.checked })}
-                    className="w-5 h-5 text-sky-600 rounded border-sky-300 focus:ring-sky-500 cursor-pointer"
-                  />
-                </div>
+                  );
+                })()}
               </div>
 
               {/* Modal Footer */}
