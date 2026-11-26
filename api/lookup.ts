@@ -5,56 +5,38 @@
 // ==============================================================================
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
-import { memoryStore } from './lib/state.js';
-import { sendConfirmationEmail, isEmailConfigured } from './lib/email.js';
-
-function normalizeSupabaseUrl(rawUrl?: string): string {
-  if (!rawUrl) return '';
-  let url = rawUrl.trim().replace(/^["']|["']$/g, '');
-  const dashboardMatch = url.match(/supabase\.com\/dashboard\/project\/([a-z0-9_-]+)/i);
-  if (dashboardMatch) return `https://${dashboardMatch[1]}.supabase.co`;
-  url = url.replace(/\/rest\/v1\/?$/, '');
-  url = url.replace(/\/+$/, '');
-  return url;
-}
-
-function normalizeKey(rawKey?: string): string {
-  if (!rawKey) return '';
-  return rawKey
-    .replace(/\\n/g, '')
-    .replace(/\\r/g, '')
-    .replace(/[\r\n]+/g, '')
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .trim();
-}
-
-function getSupabase(): SupabaseClient | null {
-  const rawUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const rawKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SERVICE_ROLE_KEY ||
-    process.env.VITE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY;
-  const url = normalizeSupabaseUrl(rawUrl);
-  const key = normalizeKey(rawKey);
-  if (!url || !key) return null;
-  try {
-    return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  } catch {
-    return null;
-  }
-}
+import { memoryStore } from './_lib/state.js';
+import { sendConfirmationEmail, isEmailConfigured } from './_lib/email.js';
+import {
+  applyCors,
+  checkRateLimit,
+  getClientIp,
+  getSupabase,
+  maskCpf,
+  maskPhone,
+  normalizeKey,
+} from './_lib/security.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (applyCors(req, res, 'GET, POST, OPTIONS', false)) {
+    return;
+  }
+
   const startTime = Date.now();
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const clientIp = getClientIp(req);
+  const rl = checkRateLimit(`lookup:${clientIp}`, 40, 5 * 60 * 1000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      error: `Muitas consultas consecutivas. Aguarde ${rl.retryAfterSec}s e tente novamente.`,
+    });
   }
 
   try {
@@ -141,7 +123,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               });
               if (payRes.ok) {
                 const payJson = await payRes.json();
-                if (['CONFIRMED', 'RECEIVED'].includes(payJson.status)) {
+                const expectedReais = Number(regData.total_amount_cents || 0) / 100;
+                const paidValue = Number(payJson.value || 0);
+                if (
+                  ['CONFIRMED', 'RECEIVED'].includes(payJson.status) &&
+                  (expectedReais <= 0 || paidValue + 0.01 >= expectedReais)
+                ) {
                   const nowIso = new Date().toISOString();
                   regData.status = 'CONFIRMED';
                   regData.financial_status = payJson.status === 'RECEIVED' ? 'RECEIVED' : 'CONFIRMED';
@@ -273,6 +260,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const emailParts = a.email ? String(a.email).split('@') : ['', ''];
         const emailMasked = a.email ? `${emailParts[0].slice(0, 2)}***@${emailParts[1]}` : '';
 
+        const bibMatch = notes ? notes.match(/BIB:([^|]+)/) : null;
+        const bibNumber = bibMatch ? decodeURIComponent(bibMatch[1]) : null;
+
         const normalizedRegistration = {
           id: regData.id,
           athleteId: regData.athlete_id,
@@ -297,7 +287,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           kitDelivered: Boolean(regData.kit_delivered),
           kitDeliveredAt: regData.kit_delivered_at,
           kitDeliveredBy: regData.kit_delivered_by,
-          kitNotes: regData.kit_notes,
+          bibNumber,
           createdAt: regData.created_at,
           updatedAt: regData.updated_at,
           isPcd,
@@ -305,8 +295,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           pcdCid: pcdMeta?.pcdCid,
           hasGuide: Boolean(pcdMeta?.hasGuide),
           guideName: pcdMeta?.guideName || null,
-          guideCpf: pcdMeta?.guideCpf || null,
-          guidePhone: pcdMeta?.guidePhone || null,
+          guideCpf: maskCpf(pcdMeta?.guideCpf) || null,
+          guidePhone: maskPhone(pcdMeta?.guidePhone) || null,
           guideShirtSize: pcdMeta?.guideShirtSize || null,
         };
 
@@ -330,7 +320,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(404).json({ error: 'Inscrição não encontrada ou código de acesso incorreto.' });
     }
 
-    // 2. Fallback no motor em memória (se Supabase não configurado)
+    // 2. Fallback no motor em memória (se Supabase não configurado) - sempre sanitizado pela LGPD
     const memReg = memoryStore.lookupByProtocol(cleanProtocol, cleanCode);
     if (memReg) {
       const durationMs = Date.now() - startTime;
@@ -341,7 +331,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const emailMasked = `${emailParts[0].slice(0, 2)}***@${emailParts[1]}`;
 
       return res.status(200).json({
-        registration: memReg,
+        registration: {
+          id: memReg.id,
+          protocol: memReg.protocol,
+          category: memReg.category,
+          originType: memReg.originType,
+          gender: memReg.gender,
+          casaProofType: memReg.casaProofType,
+          shirtSize: memReg.shirtSize,
+          status: memReg.status,
+          financialStatus: memReg.financialStatus,
+          paymentMethod: memReg.paymentMethod,
+          baseAmountCents: memReg.baseAmountCents,
+          processingFeeCents: memReg.feeCents,
+          totalAmountCents: memReg.totalAmountCents,
+          asaasPaymentId: memReg.asaasPaymentId,
+          asaasInvoiceUrl: memReg.invoiceUrl,
+          asaasPixQrCode: memReg.pixQrCode,
+          asaasPixCopyPaste: memReg.pixCopyPaste,
+          reservationExpiresAt: memReg.reservationExpiresAt,
+          createdAt: memReg.createdAt,
+          updatedAt: memReg.updatedAt,
+          isPcd: memReg.isPcd,
+          pcdType: memReg.pcdType,
+          pcdCid: memReg.pcdCid,
+          hasGuide: memReg.hasGuide,
+          guideName: memReg.guideName || null,
+          guideCpf: maskCpf(memReg.guideCpf) || null,
+          guidePhone: maskPhone(memReg.guidePhone) || null,
+          guideShirtSize: memReg.guideShirtSize || null,
+        },
         athlete: {
           fullName: memReg.fullName,
           cpfMasked,

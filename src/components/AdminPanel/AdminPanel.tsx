@@ -136,6 +136,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose }) => {
   };
 
   useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+
+    const verifyServerSession = async () => {
+      try {
+        const res = await fetch('/api/admin-operators?action=session', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (cancelled) return;
+        if (json.authenticated && json.operator) {
+          const verifiedOp: CurrentOperator = {
+            username: json.operator.username,
+            role: json.operator.role,
+            name: json.operator.name,
+          };
+          localStorage.setItem('lp_admin_session', JSON.stringify(verifiedOp));
+          setOperator(verifiedOp);
+        } else {
+          localStorage.removeItem('lp_admin_session');
+          setOperator(null);
+        }
+      } catch {
+        // Em caso de falha transitória de rede, mantém verificação ao carregar dados protegidos
+      }
+    };
+
+    const handleUnauthorized = () => {
+      if (cancelled) return;
+      localStorage.removeItem('lp_admin_session');
+      setOperator(null);
+    };
+
+    window.addEventListener('lp-admin-unauthorized', handleUnauthorized);
+    verifyServerSession();
+    return () => {
+      cancelled = true;
+      window.removeEventListener('lp-admin-unauthorized', handleUnauthorized);
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
     if (isOpen && operator) {
       loadData();
       // Set appropriate default tab based on role
@@ -175,7 +219,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose }) => {
     };
   }, [isOpen, operator, autoRefreshEnabled]);
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/admin-operators', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' }),
+      });
+    } catch {}
     localStorage.removeItem('lp_admin_session');
     setOperator(null);
   };

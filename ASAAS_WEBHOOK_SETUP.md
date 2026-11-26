@@ -67,12 +67,12 @@ Content-Type: application/json
 ---
 
 ### 4. Validação e Segurança do Webhook
-O backend (`api/webhook-asaas.ts`) valida rigorosamente:
-1. **Cabeçalho de Autenticação:**
-   O Asaas envia o cabeçalho `asaas-access-token`. Se o valor não corresponder exatamente a `process.env.ASAAS_WEBHOOK_SECRET`, o endpoint rejeita com `HTTP 401 Unauthorized`.
+O backend (`api/webhook-asaas.ts`) valida rigorosamente em modo *fail-closed*:
+1. **Cabeçalho de Autenticação + Verificação Direta na API Asaas:**
+   O Asaas envia o cabeçalho `asaas-access-token` validado em tempo constante contra `process.env.ASAAS_WEBHOOK_SECRET`. Caso o token não esteja configurado ou divirja, o evento só prossegue mediante consulta direta e autenticada na API oficial Asaas v3 (`/payments/{id}`), sobrescrevendo `status`, `value` e `externalReference` com a resposta oficial do gateway; caso contrário, retorna `HTTP 401 Unauthorized`.
 2. **Idempotência:**
    Cada evento possui um ID único gravado em `webhook_logs`. Eventos repetidos retornam `HTTP 200` imediatamente sem reprocessar estoque ou registros.
 3. **Validação de Valor:**
-   O valor recebido no webhook deve ser maior ou igual ao `total_amount_cents` registrado na reserva.
+   O valor oficial confirmado no gateway deve ser maior ou igual ao `total_amount_cents` registrado na reserva.
 4. **Atualização Atômica:**
    A transação converte a reserva em confirmação definitiva (`status: CONFIRMED`, `financial_status: CONFIRMED`, `paid_at: NOW()`) e transfere o item de `reserved_count` para `confirmed_count` no estoque de camisas.

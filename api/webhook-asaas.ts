@@ -5,47 +5,15 @@
 // ==============================================================================
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { memoryStore } from './lib/state.js';
-import { sendConfirmationEmail } from './lib/email.js';
+import crypto from 'crypto';
+import { memoryStore } from './_lib/state.js';
+import { sendConfirmationEmail } from './_lib/email.js';
+import { getSupabase, normalizeKey, sanitizePostgrestToken } from './_lib/security.js';
 
-function normalizeSupabaseUrl(rawUrl?: string): string {
-  if (!rawUrl) return '';
-  let url = rawUrl.trim().replace(/^["']|["']$/g, '');
-  const dashboardMatch = url.match(/supabase\.com\/dashboard\/project\/([a-z0-9_-]+)/i);
-  if (dashboardMatch) return `https://${dashboardMatch[1]}.supabase.co`;
-  url = url.replace(/\/rest\/v1\/?$/, '');
-  url = url.replace(/\/+$/, '');
-  return url;
-}
-
-function normalizeKey(rawKey?: string): string {
-  if (!rawKey) return '';
-  return rawKey
-    .replace(/\\n/g, '')
-    .replace(/\\r/g, '')
-    .replace(/[\r\n]+/g, '')
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .trim();
-}
-
-function getSupabase(): SupabaseClient | null {
-  const rawUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const rawKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SERVICE_ROLE_KEY ||
-    process.env.VITE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY;
-  const url = normalizeSupabaseUrl(rawUrl);
-  const key = normalizeKey(rawKey);
-  if (!url || !key) return null;
-  try {
-    return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  } catch {
-    return null;
-  }
+function timingSafeSecretEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB) && a.length === b.length;
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -56,7 +24,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    // 1. Validação do Token de Autenticação do Webhook
+    // 1. Validação do Token de Autenticação do Webhook (fail-closed)
     const expectedToken = normalizeKey(process.env.ASAAS_WEBHOOK_SECRET);
     const incomingToken = normalizeKey(
       (req.headers['asaas-access-token'] as string) ||
@@ -69,22 +37,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const payload = req.body;
     const eventType = payload?.event;
-    const payment = payload?.payment;
+    let payment = payload?.payment ? { ...payload.payment } : undefined;
 
-    let isAuthorized = !expectedToken;
+    let isAuthorized = false;
     if (expectedToken && incomingToken) {
       if (
-        incomingToken === expectedToken ||
-        incomingToken.replace(/^whsec_/, '') === expectedToken.replace(/^whsec_/, '') ||
-        incomingToken.toLowerCase() === expectedToken.toLowerCase()
+        timingSafeSecretEqual(incomingToken, expectedToken) ||
+        timingSafeSecretEqual(incomingToken.replace(/^whsec_/, ''), expectedToken.replace(/^whsec_/, ''))
       ) {
         isAuthorized = true;
       }
     }
 
-    // Se o token de cabeçalho divergir ou estiver em branco (ex: token configurado no Vercel com valor diferente do cadastrado no webhook do Asaas),
-    // verificar autenticidade diretamente contra a API oficial do Asaas usando a chave mestra ASAAS_API_KEY
-    if (!isAuthorized && payment?.id) {
+    // Caso token falhe ou não esteja definido, só autoriza após confirmar e sobrescrever dados diretamente na API oficial Asaas
+    if (!isAuthorized && payment?.id && /^pay_[a-zA-Z0-9_-]+$/.test(String(payment.id))) {
       try {
         const asaasKey = normalizeKey(process.env.ASAAS_API_KEY || '');
         const asaasEnv = normalizeKey(process.env.ASAAS_ENVIRONMENT || '').toLowerCase();
@@ -97,7 +63,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           : 'https://api-sandbox.asaas.com/v3';
 
         if (asaasKey) {
-          const verifyRes = await fetch(`${asaasBaseUrl}/payments/${payment.id}`, {
+          const verifyRes = await fetch(`${asaasBaseUrl}/payments/${encodeURIComponent(String(payment.id))}`, {
             headers: {
               access_token: asaasKey,
               'User-Agent': 'Corrida-LajesPintadas-Backend/1.0',
@@ -106,7 +72,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           if (verifyRes.ok) {
             const verifyData = await verifyRes.json();
             if (verifyData && verifyData.id === payment.id) {
-              console.log(`[Webhook] Cobrança ${payment.id} verificada com sucesso via API Asaas como legítima!`);
+              // Sobrescreve status, valor e externalReference com os valores autoritativos do Asaas
+              payment = {
+                ...payment,
+                status: verifyData.status,
+                value: verifyData.value,
+                netValue: verifyData.netValue,
+                externalReference: verifyData.externalReference || payment.externalReference,
+              };
+              console.log(`[Webhook] Cobrança ${payment.id} validada via API Asaas (status: ${verifyData.status}).`);
               isAuthorized = true;
             }
           }
@@ -117,8 +91,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (!isAuthorized) {
-      console.warn(`[Webhook] Tentativa de webhook não autorizada: token recebido=${incomingToken.slice(0, 8)}...`);
+      console.warn('[Webhook] Tentativa não autorizada: token inválido/ausente e cobrança não validada no Asaas.');
       return res.status(401).json({ error: 'Unauthorized webhook token' });
+    }
+
+    // Impedir que evento de confirmação processe cobrança ainda não paga no Asaas
+    if (
+      eventType &&
+      ['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'CHECKOUT_PAID'].includes(eventType) &&
+      payment?.status &&
+      !['CONFIRMED', 'RECEIVED'].includes(payment.status)
+    ) {
+      console.warn(`[Webhook] Evento ${eventType} ignorado porque status real da cobrança é ${payment.status}.`);
+      return res.status(200).json({ received: true, ignored: true, reason: 'Payment not confirmed in gateway' });
     }
 
     if (!eventType || !payment) {
@@ -234,10 +219,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               )
             `);
 
-          if (targetProtocol) {
-            regQuery = regQuery.or(`asaas_payment_id.eq.${payment.id},protocol.eq.${targetProtocol}`);
-          } else {
-            regQuery = regQuery.eq('asaas_payment_id', payment.id);
+          const safePaymentId = sanitizePostgrestToken(String(payment.id || ''));
+          const safeTargetProtocol = targetProtocol ? sanitizePostgrestToken(String(targetProtocol)) : '';
+          if (safeTargetProtocol && safePaymentId) {
+            regQuery = regQuery.or(`asaas_payment_id.eq.${safePaymentId},protocol.eq.${safeTargetProtocol}`);
+          } else if (safePaymentId) {
+            regQuery = regQuery.eq('asaas_payment_id', safePaymentId);
+          } else if (safeTargetProtocol) {
+            regQuery = regQuery.eq('protocol', safeTargetProtocol);
           }
 
           const { data: reg } = await regQuery.maybeSingle();
@@ -254,8 +243,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               }
             }
 
-            // Garantir confirmação explícita no banco caso a RPC não tenha localizado por payment_id ou tenha divergência de lote/PCD
-            if (reg.status !== 'CONFIRMED') {
+            // Garantir confirmação explícita no banco apenas se valor pago conferir com o total da inscrição
+            const paidCents = Math.round(Number(payment.value || 0) * 100);
+            const expectedCents = Number(reg.total_amount_cents || 0);
+            if (reg.status !== 'CONFIRMED' && (expectedCents <= 0 || paidCents + 5 >= expectedCents)) {
               try {
                 const nowIso = new Date().toISOString();
                 if (reg.shirt_size && (reg.status === 'RESERVED' || reg.status === 'IN_REVIEW')) {

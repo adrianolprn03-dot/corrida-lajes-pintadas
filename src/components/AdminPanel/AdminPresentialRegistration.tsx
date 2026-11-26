@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import QRCode from 'qrcode';
 import {
   Search,
   CheckCircle,
@@ -113,6 +114,7 @@ export const AdminPresentialRegistration: React.FC<AdminPresentialRegistrationPr
   const [isGeneratingPayment, setIsGeneratingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [createdRegistration, setCreatedRegistration] = useState<Registration | null>(null);
+  const [localPixQrDataUrl, setLocalPixQrDataUrl] = useState<string>('');
   const [accessCode, setAccessCode] = useState<string>('');
   const [copiedPix, setCopiedPix] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -120,6 +122,25 @@ export const AdminPresentialRegistration: React.FC<AdminPresentialRegistrationPr
   const [paymentCheckMessage, setPaymentCheckMessage] = useState<string | null>(null);
   const [isSendingReceiptEmail, setIsSendingReceiptEmail] = useState(false);
   const [receiptEmailSuccess, setReceiptEmailSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    const copyPaste = (createdRegistration?.asaasPixCopyPaste || createdRegistration?.pixPayload || '').trim();
+    if (!copyPaste || createdRegistration?.paymentMethod !== 'PIX') {
+      setLocalPixQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(copyPaste, { width: 256, margin: 1 })
+      .then((dataUrl) => {
+        if (!cancelled) setLocalPixQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setLocalPixQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [createdRegistration?.asaasPixCopyPaste, createdRegistration?.pixPayload, createdRegistration?.paymentMethod]);
 
   // Pricing calculations conforme o lote vigente
   const baseCents = getActiveBasePriceCents(settings);
@@ -363,6 +384,7 @@ export const AdminPresentialRegistration: React.FC<AdminPresentialRegistrationPr
     try {
       const res = await fetch('/api/admin-registrations', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'resend-email',
@@ -1551,7 +1573,6 @@ export const AdminPresentialRegistration: React.FC<AdminPresentialRegistrationPr
 
                   {(() => {
                     const rawQr = createdRegistration.asaasPixQrCode || createdRegistration.pixQrCodeUrl;
-                    const copyPaste = (createdRegistration.asaasPixCopyPaste || createdRegistration.pixPayload || '').trim();
 
                     let qrImageSrc = '';
                     if (rawQr && rawQr.trim()) {
@@ -1559,8 +1580,8 @@ export const AdminPresentialRegistration: React.FC<AdminPresentialRegistrationPr
                       qrImageSrc = (trimmed.startsWith('data:image') || trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/'))
                         ? trimmed
                         : `data:image/png;base64,${trimmed}`;
-                    } else if (copyPaste) {
-                      qrImageSrc = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(copyPaste)}`;
+                    } else if (localPixQrDataUrl) {
+                      qrImageSrc = localPixQrDataUrl;
                     }
 
                     if (!qrImageSrc) return null;
@@ -1572,11 +1593,8 @@ export const AdminPresentialRegistration: React.FC<AdminPresentialRegistrationPr
                           alt="QR Code Pix Asaas"
                           className="w-52 h-52 object-contain rounded-2xl border-2 border-emerald-300 p-3 bg-white shadow-md"
                           onError={(e) => {
-                            if (copyPaste) {
-                              const fallbackUrl = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(copyPaste)}`;
-                              if (e.currentTarget.src !== fallbackUrl) {
-                                e.currentTarget.src = fallbackUrl;
-                              }
+                            if (localPixQrDataUrl && e.currentTarget.src !== localPixQrDataUrl) {
+                              e.currentTarget.src = localPixQrDataUrl;
                             }
                           }}
                         />

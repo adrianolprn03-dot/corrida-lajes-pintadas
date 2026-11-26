@@ -5,6 +5,7 @@
 
 import crypto from 'crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { hashPassword, isPasswordHashed, verifyPassword } from './security.js';
 
 export interface ShirtStock {
   size: string;
@@ -79,6 +80,8 @@ export interface StoredOperator {
   isActive: boolean;
   createdAt: string;
   lastLoginAt?: string | null;
+  passwordHash?: string;
+  /** Campo legado mantido apenas para migração automática para scrypt em registros antigos */
   password?: string;
 }
 
@@ -103,60 +106,26 @@ class MemoryStore {
   // Lotes de inscrição (usado somente quando o Supabase não está configurado)
   public batches: unknown[] = [];
 
-  public operators: Map<string, StoredOperator> = new Map([
-    [
-      'admin',
-      {
-        id: 'op-admin',
-        username: 'admin',
-        name: 'Administrador Geral',
-        role: 'ADMIN_GERAL',
-        email: 'admin@lajespintadas.rn.gov.br',
-        isActive: true,
-        createdAt: '2026-01-01T08:00:00Z',
-        password: 'admin123',
-      },
-    ],
-    [
-      'atendimento',
-      {
-        id: 'op-atendimento',
-        username: 'atendimento',
-        name: 'Atendente da Prefeitura',
-        role: 'ATENDIMENTO',
-        email: 'atendimento@lajespintadas.rn.gov.br',
-        isActive: true,
-        createdAt: '2026-01-01T08:00:00Z',
-        password: 'atendimento123',
-      },
-    ],
-    [
-      'financeiro',
-      {
-        id: 'op-financeiro',
-        username: 'financeiro',
-        name: 'Tesouraria & Finanças',
-        role: 'FINANCEIRO',
-        email: 'financas@lajespintadas.rn.gov.br',
-        isActive: true,
-        createdAt: '2026-01-01T08:00:00Z',
-        password: 'financeiro123',
-      },
-    ],
-    [
-      'kit',
-      {
-        id: 'op-kit',
-        username: 'kit',
-        name: 'Equipe de Entrega de Kits',
-        role: 'ENTREGA_KIT',
-        email: 'kits@lajespintadas.rn.gov.br',
-        isActive: true,
-        createdAt: '2026-01-01T08:00:00Z',
-        password: 'kit123',
-      },
-    ],
-  ]);
+  public operators: Map<string, StoredOperator> = (() => {
+    const defaultAdminUser = (process.env.ADMIN_DEFAULT_USER || 'admin').trim().toLowerCase() || 'admin';
+    const defaultAdminPass = (process.env.ADMIN_DEFAULT_PASS || '').trim();
+
+    return new Map<string, StoredOperator>([
+      [
+        defaultAdminUser,
+        {
+          id: 'op-admin',
+          username: defaultAdminUser,
+          name: 'Administrador Geral',
+          role: 'ADMIN_GERAL',
+          email: 'admin@lajespintadas.rn.gov.br',
+          isActive: true,
+          createdAt: '2026-01-01T08:00:00Z',
+          passwordHash: defaultAdminPass ? hashPassword(defaultAdminPass) : undefined,
+        },
+      ],
+    ]);
+  })();
   
   // Mutex para reservas atômicas (impede race condition / overbooking)
   private lockPromise: Promise<void> = Promise.resolve();
@@ -557,8 +526,23 @@ class MemoryStore {
 
   saveOperator(operator: StoredOperator): StoredOperator {
     const usernameKey = operator.username.trim().toLowerCase();
-    const existing = this.operators.get(usernameKey) || 
+    const existing =
+      this.operators.get(usernameKey) ||
       Array.from(this.operators.values()).find((o) => o.id === operator.id);
+
+    // Aceita passwordHash pré-calculado (ex.: re-sincronização do banco) ou nova senha em texto para hash scrypt
+    let nextPasswordHash = operator.passwordHash || existing?.passwordHash;
+    let legacyPlain = existing?.password;
+
+    if (operator.password && operator.password.trim()) {
+      const incoming = operator.password.trim();
+      nextPasswordHash = isPasswordHashed(incoming) ? incoming : hashPassword(incoming);
+      legacyPlain = undefined;
+    }
+
+    if (!nextPasswordHash && !legacyPlain) {
+      throw new Error('Uma senha forte é obrigatória para criar um novo operador.');
+    }
 
     const updated: StoredOperator = {
       ...existing,
@@ -568,7 +552,8 @@ class MemoryStore {
       name: operator.name.trim(),
       role: operator.role,
       email: operator.email?.trim().toLowerCase() || '',
-      password: operator.password || existing?.password || 'admin123',
+      passwordHash: nextPasswordHash,
+      password: legacyPlain,
       isActive: operator.isActive !== undefined ? operator.isActive : true,
       createdAt: existing?.createdAt || operator.createdAt || new Date().toISOString(),
     };
@@ -581,14 +566,14 @@ class MemoryStore {
   deleteOperator(idOrUsername: string): boolean {
     const key = idOrUsername.trim().toLowerCase();
     if (this.operators.has(key)) {
-      if (key === 'admin') return false; // Proteger root admin
+      if (key === 'admin' || key === 'op-admin') return false; // Proteger root admin
       this.operators.delete(key);
       return true;
     }
 
     for (const [uname, op] of this.operators.entries()) {
       if (op.id === idOrUsername) {
-        if (uname === 'admin') return false;
+        if (uname === 'admin' || op.id === 'op-admin') return false;
         this.operators.delete(uname);
         return true;
       }
@@ -616,7 +601,13 @@ class MemoryStore {
         return null; // Operador inativo
       }
 
-      if (found.password === cleanPass) {
+      const secret = found.passwordHash || found.password;
+      const check = verifyPassword(cleanPass, secret);
+      if (check.valid) {
+        if (check.needsRehash) {
+          found.passwordHash = hashPassword(cleanPass);
+          delete found.password;
+        }
         found.lastLoginAt = new Date().toISOString();
         return found;
       }
@@ -1057,22 +1048,15 @@ export class AsaasClient {
       if (method === 'POST') {
         const body = JSON.parse((options.body as string) || '{}');
         const mockPayId = `pay_mock_${Math.random().toString(36).substring(2, 12)}`;
-        const isCreditCard = body.billingType === 'CREDIT_CARD' && body.creditCard;
         return {
           id: mockPayId,
           customer: body.customer,
           value: body.value,
           billingType: body.billingType,
-          status: isCreditCard ? 'CONFIRMED' : 'PENDING',
+          status: 'PENDING',
           dueDate: body.dueDate,
           invoiceUrl: `https://sandbox.asaas.com/i/${mockPayId}`,
           externalReference: body.externalReference,
-          creditCard: isCreditCard
-            ? {
-                creditCardNumber: body.creditCard?.number ? body.creditCard.number.slice(-4) : '1234',
-                creditCardBrand: 'MASTERCARD',
-              }
-            : undefined,
         } as T;
       }
 

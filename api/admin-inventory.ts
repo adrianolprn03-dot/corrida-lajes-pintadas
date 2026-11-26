@@ -4,85 +4,40 @@
 // ==============================================================================
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { memoryStore } from './lib/state.js';
-
-function normalizeSupabaseUrl(rawUrl?: string): string {
-  if (!rawUrl) return '';
-  let url = rawUrl.trim().replace(/^["']|["']$/g, '');
-
-  const dashboardMatch = url.match(/supabase\.com\/dashboard\/project\/([a-z0-9_-]+)/i);
-  if (dashboardMatch) {
-    return `https://${dashboardMatch[1]}.supabase.co`;
-  }
-
-  url = url.replace(/\/rest\/v1\/?$/, '');
-  url = url.replace(/\/+$/, '');
-  return url;
-}
-
-function normalizeKey(rawKey?: string): string {
-  if (!rawKey) return '';
-  return rawKey
-    .replace(/\\n/g, '')
-    .replace(/\\r/g, '')
-    .replace(/[\r\n]+/g, '')
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .trim();
-}
-
-function getSupabase(): SupabaseClient | null {
-  const rawUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const rawKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SERVICE_ROLE_KEY ||
-    process.env.VITE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY;
-
-  const url = normalizeSupabaseUrl(rawUrl);
-  const key = normalizeKey(rawKey);
-
-  if (!url || !key) return null;
-
-  try {
-    return createClient(url, key, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-    });
-  } catch (err) {
-    console.error('Failed to create Supabase client:', err);
-    return null;
-  }
-}
+import { memoryStore } from './_lib/state.js';
+import { applyCors, getSupabase, requireAdminSession } from './_lib/security.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  // Configuração CORS
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+  if (applyCors(req, res, 'GET, POST, OPTIONS', true)) {
+    return;
   }
 
   const supabase = getSupabase();
 
   if (req.method === 'POST') {
+    const session = requireAdminSession(req, res, ['ADMIN_GERAL', 'ENTREGA_KIT']);
+    if (!session) return;
+
     const { size, totalStock, items, action } = req.body || {};
 
     // 1. Ação de Reconciliação / Auditoria do Estoque Real
     if (action === 'reconcile') {
       if (supabase) {
         try {
-          const { data: allRegs, error: regErr } = await supabase
-            .from('registrations')
-            .select('shirt_size, status, reservation_expires_at');
+          const allRegs: any[] = [];
+          let offset = 0;
+          while (offset < 10000) {
+            const { data: chunk, error: regErr } = await supabase
+              .from('registrations')
+              .select('shirt_size, status, reservation_expires_at, kit_notes')
+              .range(offset, offset + 999);
 
-          if (regErr) throw regErr;
+            if (regErr) throw regErr;
+            if (!chunk || chunk.length === 0) break;
+            allRegs.push(...chunk);
+            if (chunk.length < 1000) break;
+            offset += 1000;
+          }
 
           const now = new Date();
           const counts: Record<string, { reserved: number; confirmed: number }> = {
@@ -98,12 +53,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             for (const reg of allRegs) {
               const sz = reg.shirt_size || 'M';
               if (!counts[sz]) counts[sz] = { reserved: 0, confirmed: 0 };
-              if (reg.status === 'CONFIRMED') {
+              const isConf = reg.status === 'CONFIRMED';
+              const notExpired = reg.status === 'RESERVED' && (!reg.reservation_expires_at || new Date(reg.reservation_expires_at) > now);
+
+              if (isConf) {
                 counts[sz].confirmed++;
-              } else if (reg.status === 'RESERVED') {
-                const notExpired = !reg.reservation_expires_at || new Date(reg.reservation_expires_at) > now;
-                if (notExpired) {
-                  counts[sz].reserved++;
+              } else if (notExpired) {
+                counts[sz].reserved++;
+              }
+
+              if (typeof reg.kit_notes === 'string') {
+                const mPcd = reg.kit_notes.match(/PCD_META:(\{.*?\})/);
+                if (mPcd) {
+                  try {
+                    const meta = JSON.parse(mPcd[1]);
+                    if (meta?.hasGuide && meta?.guideShirtSize && counts[meta.guideShirtSize]) {
+                      if (isConf) counts[meta.guideShirtSize].confirmed++;
+                      else if (notExpired) counts[meta.guideShirtSize].reserved++;
+                    }
+                  } catch {}
                 }
               }
             }
@@ -227,21 +195,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (error) {
         return res.status(500).json({ error: error.message });
-      }
-
-      if (data && data.length > 0) {
-        const needsOnDemandUpgrade = data.some((row: any) => (row.total_stock || 0) < 9999 || row.is_active === false);
-        if (needsOnDemandUpgrade) {
-          await supabase
-            .from('shirt_inventory')
-            .update({ total_stock: 9999, is_active: true, updated_at: new Date().toISOString() })
-            .lt('total_stock', 9999);
-          for (const row of data) {
-            row.total_stock = 9999;
-            row.is_active = true;
-          }
-        }
-        return res.status(200).json({ items: data });
       }
 
       return res.status(200).json({ items: data || [] });

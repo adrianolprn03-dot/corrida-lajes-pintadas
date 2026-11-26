@@ -4,56 +4,36 @@
 // ==============================================================================
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { memoryStore } from './lib/state.js';
-import { sendConfirmationEmail, isEmailConfigured } from './lib/email.js';
-
-function normalizeSupabaseUrl(rawUrl?: string): string {
-  if (!rawUrl) return '';
-  let url = rawUrl.trim().replace(/^["']|["']$/g, '');
-  const dashboardMatch = url.match(/supabase\.com\/dashboard\/project\/([a-z0-9_-]+)/i);
-  if (dashboardMatch) return `https://${dashboardMatch[1]}.supabase.co`;
-  url = url.replace(/\/rest\/v1\/?$/, '');
-  url = url.replace(/\/+$/, '');
-  return url;
-}
-
-function normalizeKey(rawKey?: string): string {
-  if (!rawKey) return '';
-  return rawKey
-    .replace(/\\n/g, '')
-    .replace(/\\r/g, '')
-    .replace(/[\r\n]+/g, '')
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .trim();
-}
-
-function getSupabase(): SupabaseClient | null {
-  const rawUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const rawKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SERVICE_ROLE_KEY ||
-    process.env.VITE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY;
-  const url = normalizeSupabaseUrl(rawUrl);
-  const key = normalizeKey(rawKey);
-  if (!url || !key) return null;
-  try {
-    return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  } catch {
-    return null;
-  }
-}
+import { memoryStore } from './_lib/state.js';
+import {
+  sendConfirmationEmail,
+  dispatchRegistrationEmailByStatus,
+  updateNotesEmailFlag,
+  isEmailConfigured,
+  type DispatchedEmailKind,
+} from './_lib/email.js';
+import {
+  applyCors,
+  getSupabase,
+  normalizeKey,
+  requireAdminSession,
+  sanitizePostgrestToken,
+} from './_lib/security.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (applyCors(req, res, 'GET, POST, DELETE, OPTIONS', true)) {
+    return;
+  }
+
   const startTime = Date.now();
   const supabase = getSupabase();
 
   try {
     // 1.0 Reenvio de e-mail institucional oficial (Individual)
     if (req.method === 'POST' && req.body?.action === 'resend-email') {
+      const session = requireAdminSession(req, res, ['ADMIN_GERAL', 'ATENDIMENTO']);
+      if (!session) return;
+
       if (!isEmailConfigured()) {
         return res.status(503).json({ error: 'Servidor de e-mail SMTP não está configurado.' });
       }
@@ -145,7 +125,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ error: 'E-mail e protocolo da inscrição são obrigatórios.' });
       }
 
-      const success = await sendConfirmationEmail({
+      if (String(status || '').toUpperCase() === 'IN_REVIEW') {
+        return res.status(400).json({
+          error: 'Não é possível enviar comprovante de confirmação enquanto a inscrição está Em Auditoria (IN_REVIEW).',
+        });
+      }
+
+      const dispatchResult = await dispatchRegistrationEmailByStatus({
+        status: status || 'CONFIRMED',
+        financialStatus: regRow?.financial_status,
         athleteName: athleteName || 'Atleta',
         athleteEmail: athleteEmail.trim().toLowerCase(),
         athleteCpf: athleteCpf || '',
@@ -155,7 +143,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         originType,
         gender: gender || 'MASCULINO',
         shirtSize: shirtSize || 'M',
-        status: status === 'RESERVED' ? 'RESERVED' : 'CONFIRMED',
         totalAmountCents: typeof totalAmountCents === 'number' ? totalAmountCents : undefined,
         baseAmountCents: typeof baseAmountCents === 'number' ? baseAmountCents : undefined,
         feeCents: typeof feeCents === 'number' ? feeCents : undefined,
@@ -170,8 +157,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         guideShirtSize,
       });
 
-      if (success) {
-        // Gravar no banco a flag CONFIRMATION_EMAIL_SENT:true e o ACCESS_CODE
+      if (dispatchResult.sent) {
+        const isCancelEmail = dispatchResult.emailType === 'CANCELLATION';
+        // Gravar no banco a flag de envio correspondente e o ACCESS_CODE
         const targetId = id || regRow?.id;
         const targetProtocol = protocol || regRow?.protocol;
         if (supabase && (targetId || targetProtocol)) {
@@ -181,9 +169,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               : supabase.from('registrations').select('id, kit_notes').eq('protocol', targetProtocol).single()
             );
             if (upReg) {
-              const prevNotes = typeof upReg.kit_notes === 'string' ? upReg.kit_notes : '';
-              const cleanNotes = prevNotes.replace(/\|?CONFIRMATION_EMAIL_SENT:true/g, '').replace(/\|?EMAIL_SENDING:\d+/g, '');
-              const newNotes = `${cleanNotes ? cleanNotes + '|' : ''}ACCESS_CODE:${accessCode}|CONFIRMATION_EMAIL_SENT:true`;
+              const newNotes = updateNotesEmailFlag(
+                upReg.kit_notes,
+                isCancelEmail ? 'CANCELLATION' : 'CONFIRMATION',
+                isCancelEmail ? undefined : accessCode
+              );
               await supabase
                 .from('registrations')
                 .update({ kit_notes: newNotes, updated_at: new Date().toISOString() })
@@ -193,7 +183,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             console.warn('[resend-email] Falha ao atualizar flag no Supabase:', e);
           }
         }
-        return res.status(200).json({ success: true, message: `E-mail de confirmação enviado com sucesso para ${athleteEmail}!` });
+        return res.status(200).json({
+          success: true,
+          emailType: dispatchResult.emailType,
+          message: isCancelEmail
+            ? `E-mail de cancelamento de vaga enviado com sucesso para ${athleteEmail}!`
+            : `E-mail de confirmação enviado com sucesso para ${athleteEmail}!`,
+        });
       } else {
         return res.status(500).json({ error: 'Falha ao disparar e-mail pelo servidor SMTP.' });
       }
@@ -201,6 +197,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 1.0b Disparo em lote de e-mails para inscritos da Categoria Casa
     if (req.method === 'POST' && req.body?.action === 'batch-resend-casa') {
+      const session = requireAdminSession(req, res, ['ADMIN_GERAL', 'ATENDIMENTO']);
+      if (!session) return;
+
       if (!isEmailConfigured()) {
         return res.status(503).json({ error: 'Servidor de e-mail SMTP não está configurado.' });
       }
@@ -295,8 +294,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
           if (sent) {
             sentCount++;
-            const cleanNotes = rawNotes.replace(/\|?CONFIRMATION_EMAIL_SENT:true/g, '').replace(/\|?ACCESS_CODE:[A-Za-z0-9]+/g, '');
-            const updatedNotes = `${cleanNotes ? cleanNotes + '|' : ''}ACCESS_CODE:${accessCode}|CONFIRMATION_EMAIL_SENT:true`;
+            const updatedNotes = updateNotesEmailFlag(rawNotes, 'CONFIRMATION', accessCode);
             await supabase
               .from('registrations')
               .update({
@@ -330,7 +328,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 1.1 Atualização / Edição Completa da Inscrição (Admin Geral)
     if (req.method === 'POST' && req.body?.action === 'update') {
-      const { id, registrationId, athlete, registration, sendNotificationEmail, accessCode, operator } = req.body;
+      const session = requireAdminSession(req, res, ['ADMIN_GERAL']);
+      if (!session) return;
+
+      const { id, registrationId, athlete, registration, sendNotificationEmail, accessCode } = req.body;
       const regId = id || registrationId;
 
       if (!regId) {
@@ -482,7 +483,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           regUpdate.kit_delivered = Boolean(registration.kitDelivered);
           if (registration.kitDelivered && !currentReg.kit_delivered_at) {
             regUpdate.kit_delivered_at = new Date().toISOString();
-            regUpdate.kit_delivered_by = operator || 'Administrador Geral';
+            regUpdate.kit_delivered_by = session.name || session.username;
           }
         }
 
@@ -523,13 +524,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         if (regUpErr) throw regUpErr;
 
-        // 5. Envio opcional de e-mail informativo ao atleta com dados atualizados
+        // 5. Envio opcional de e-mail coerente com o status final (Cancelamento vs Confirmação/Pré-Reserva)
+        let emailTypeSent: DispatchedEmailKind = 'NONE';
+        let emailSentOk = false;
+
         if (sendNotificationEmail && isEmailConfigured()) {
           const finalAthlete = athlete || currentReg.athlete;
           const targetEmail = (finalAthlete?.email || currentReg.athlete?.email || '').trim().toLowerCase();
           if (targetEmail) {
             let pcdMeta: any = null;
-            const effectiveNotes = regUpdate.kit_notes || currentReg.kit_notes;
+            const effectiveNotes = regUpdate.kit_notes ?? currentReg.kit_notes;
             if (effectiveNotes && typeof effectiveNotes === 'string') {
               const matchPcd = effectiveNotes.match(/PCD_META:(\{.*?\})/);
               if (matchPcd) {
@@ -552,30 +556,49 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               if (matchCode) effectiveAccessCode = matchCode[1].toUpperCase();
             }
 
-            await sendConfirmationEmail({
-              athleteName: finalAthlete?.fullName || currentReg.athlete?.full_name || 'Atleta',
-              athleteEmail: targetEmail,
-              athleteCpf: finalAthlete?.cpf || currentReg.athlete?.cpf || '',
-              protocol: currentReg.protocol,
-              accessCode: effectiveAccessCode || 'CONSULTE NO PAINEL',
-              category: isPcd ? (targetGender === 'FEMININO' ? 'PCD_FEMININO' : 'PCD_MASCULINO') : sanitizedCategory,
-              originType: isLocal ? 'CASA' : 'VISITANTE',
-              gender: targetGender,
-              shirtSize: registration?.shirtSize || currentReg.shirt_size,
-              status: newStatus === 'RESERVED' ? 'RESERVED' : 'CONFIRMED',
-              totalAmountCents: currentReg.total_amount_cents,
-              baseAmountCents: currentReg.base_amount_cents,
-              feeCents: currentReg.processing_fee_cents,
-              paymentMethod: currentReg.payment_method,
-              isPcd,
-              pcdType: registration?.pcdType || pcdMeta?.pcdType,
-              pcdCid: registration?.pcdCid || pcdMeta?.pcdCid,
-              hasGuide: Boolean(registration?.hasGuide ?? pcdMeta?.hasGuide),
-              guideName: registration?.guideName || pcdMeta?.guideName,
-              guideCpf: registration?.guideCpf || pcdMeta?.guideCpf,
-              guidePhone: registration?.guidePhone || pcdMeta?.guidePhone,
-              guideShirtSize: registration?.guideShirtSize || pcdMeta?.guideShirtSize,
-            }).catch(console.error);
+            try {
+              const result = await dispatchRegistrationEmailByStatus({
+                status: newStatus,
+                financialStatus: registration?.financialStatus || regUpdate.financial_status || currentReg.financial_status,
+                athleteName: finalAthlete?.fullName || currentReg.athlete?.full_name || 'Atleta',
+                athleteEmail: targetEmail,
+                athleteCpf: finalAthlete?.cpf || currentReg.athlete?.cpf || '',
+                protocol: currentReg.protocol,
+                accessCode: effectiveAccessCode || 'CONSULTE NO PAINEL',
+                category: isPcd ? (targetGender === 'FEMININO' ? 'PCD_FEMININO' : 'PCD_MASCULINO') : sanitizedCategory,
+                originType: isLocal ? 'CASA' : 'VISITANTE',
+                gender: targetGender,
+                shirtSize: registration?.shirtSize || currentReg.shirt_size,
+                totalAmountCents: currentReg.total_amount_cents,
+                baseAmountCents: currentReg.base_amount_cents,
+                feeCents: currentReg.processing_fee_cents,
+                paymentMethod: currentReg.payment_method,
+                isPcd,
+                pcdType: registration?.pcdType || pcdMeta?.pcdType,
+                pcdCid: registration?.pcdCid || pcdMeta?.pcdCid,
+                hasGuide: Boolean(registration?.hasGuide ?? pcdMeta?.hasGuide),
+                guideName: registration?.guideName || pcdMeta?.guideName,
+                guideCpf: registration?.guideCpf || pcdMeta?.guideCpf,
+                guidePhone: registration?.guidePhone || pcdMeta?.guidePhone,
+                guideShirtSize: registration?.guideShirtSize || pcdMeta?.guideShirtSize,
+              });
+
+              emailTypeSent = result.emailType;
+              emailSentOk = result.sent;
+
+              if (result.sent && (result.emailType === 'CANCELLATION' || result.emailType === 'CONFIRMATION')) {
+                const updatedFlagNotes = updateNotesEmailFlag(
+                  effectiveNotes,
+                  result.emailType === 'CANCELLATION' ? 'CANCELLATION' : 'CONFIRMATION'
+                );
+                await supabase
+                  .from('registrations')
+                  .update({ kit_notes: updatedFlagNotes, updated_at: new Date().toISOString() })
+                  .eq('id', regId);
+              }
+            } catch (emailErr) {
+              console.error('[admin-registrations:update] Falha ao enviar notificação por e-mail:', emailErr);
+            }
           }
         }
 
@@ -586,9 +609,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .eq('id', regId)
           .single();
 
+        const responseMessage =
+          emailTypeSent === 'CANCELLATION' && emailSentOk
+            ? 'Inscrição cancelada e e-mail oficial de cancelamento enviado com sucesso!'
+            : emailTypeSent === 'SKIPPED_IN_REVIEW'
+              ? 'Inscrição salva Em Auditoria (nenhum comprovante de confirmação foi enviado).'
+              : 'Inscrição e dados do atleta atualizados com sucesso!';
+
         return res.status(200).json({
           success: true,
-          message: 'Inscrição e dados do atleta atualizados com sucesso!',
+          emailType: emailTypeSent,
+          emailSent: emailSentOk,
+          message: responseMessage,
           item: updatedReg,
         });
       }
@@ -598,7 +630,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 1.2 Confirmação Manual Rápida (Admin Geral / Financeiro)
     if (req.method === 'POST' && req.body?.action === 'manual-confirm') {
-      const { id, registrationId, operator, notes, sendEmail = true, accessCode } = req.body;
+      const session = requireAdminSession(req, res, ['ADMIN_GERAL', 'FINANCEIRO']);
+      if (!session) return;
+
+      const { id, registrationId, notes, sendEmail = true, accessCode } = req.body;
       const regId = id || registrationId;
 
       if (!regId) {
@@ -643,7 +678,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             status: 'CONFIRMED',
             financial_status: 'CONFIRMED',
             paid_at: currentReg.paid_at || now,
-            kit_notes: notes ? `${currentReg.kit_notes ? currentReg.kit_notes + ' | ' : ''}Confirmação Manual: ${notes} (por ${operator || 'Admin'})` : currentReg.kit_notes,
+            kit_notes: notes ? `${currentReg.kit_notes ? currentReg.kit_notes + ' | ' : ''}Confirmação Manual: ${notes} (por ${session.name || session.username})` : currentReg.kit_notes,
             updated_at: now,
           })
           .eq('id', regId);
@@ -703,9 +738,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           });
 
           if (sentOk) {
-            const rawKn = currentReg.kit_notes || '';
-            const cleanKn = rawKn.replace(/\|?CONFIRMATION_EMAIL_SENT:true/g, '').replace(/\|?ACCESS_CODE:[A-Za-z0-9]+/g, '');
-            const updatedKn = `${cleanKn ? cleanKn + '|' : ''}ACCESS_CODE:${finalCode}|CONFIRMATION_EMAIL_SENT:true`;
+            const updatedKn = updateNotesEmailFlag(currentReg.kit_notes || '', 'CONFIRMATION', finalCode);
             await supabase
               .from('registrations')
               .update({ kit_notes: updatedKn, updated_at: new Date().toISOString() })
@@ -724,7 +757,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 1.3 Entrega de Kit Oficial com baixa segura no Supabase (preservando metadados de kit_notes e suportando Número de Peito)
     if (req.method === 'POST' && req.body?.action === 'deliver-kit') {
-      const { id, registrationId, deliveredBy, notes, bibNumber } = req.body;
+      const session = requireAdminSession(req, res, ['ADMIN_GERAL', 'ENTREGA_KIT']);
+      if (!session) return;
+
+      const { id, registrationId, notes, bibNumber } = req.body;
       const regId = id || registrationId;
 
       if (!regId) {
@@ -774,7 +810,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .update({
             kit_delivered: true,
             kit_delivered_at: now,
-            kit_delivered_by: deliveredBy || 'Mesa Oficial',
+            kit_delivered_by: session.name || session.username,
             kit_notes: preservedNotes || null,
             updated_at: now,
           })
@@ -785,7 +821,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(200).json({
           success: true,
           kitDeliveredAt: now,
-          kitDeliveredBy: deliveredBy || 'Mesa Oficial',
+          kitDeliveredBy: session.name || session.username,
           kitNotes: preservedNotes || null,
           message: 'Baixa de kit registrada no banco com sucesso!',
         });
@@ -796,6 +832,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 1.3b Estorno / Reversão de Baixa de Kit (caso entregue por engano)
     if (req.method === 'POST' && req.body?.action === 'undo-deliver-kit') {
+      const session = requireAdminSession(req, res, ['ADMIN_GERAL', 'ENTREGA_KIT']);
+      if (!session) return;
+
       const { id, registrationId } = req.body;
       const regId = id || registrationId;
 
@@ -839,9 +878,221 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json({ success: true, localOnly: true });
     }
 
-    // 1.4 Limpeza completa para início da Fase de Produção Real (zera inscrições de teste, atletas de teste e contadores)
+    // 1.3b Conciliação Completa Asaas <-> Supabase (Recupera/Confirma pagamentos compensados mesmo após expiração de reserva)
+    if (req.method === 'POST' && req.body?.action === 'reconcile-asaas-all') {
+      const session = requireAdminSession(req, res, ['ADMIN_GERAL', 'FINANCEIRO', 'ATENDIMENTO']);
+      if (!session) return;
+
+      if (!supabase) {
+        return res.status(503).json({ error: 'Banco de dados Supabase não configurado.' });
+      }
+
+      const asaasKey = normalizeKey(process.env.ASAAS_API_KEY || '');
+      const asaasEnv = normalizeKey(process.env.ASAAS_ENVIRONMENT || '').toLowerCase();
+      if (!asaasKey) {
+        return res.status(503).json({ error: 'Chave ASAAS_API_KEY não configurada no servidor.' });
+      }
+
+      const isProdAsaas = asaasEnv === 'production' || asaasEnv === 'prod' || asaasKey.startsWith('$aact_prod_');
+      const asaasBaseUrl = isProdAsaas ? 'https://api.asaas.com/v3' : 'https://api-sandbox.asaas.com/v3';
+
+      // 1. Buscar todas as cobranças no Asaas
+      const allAsaasPayments: any[] = [];
+      let offset = 0;
+      while (offset < 5000) {
+        const pRes = await fetch(`${asaasBaseUrl}/payments?limit=100&offset=${offset}`, {
+          headers: {
+            access_token: asaasKey,
+            'User-Agent': 'Corrida-LajesPintadas-Backend/1.0',
+          },
+        });
+        if (!pRes.ok) break;
+        const pJson = await pRes.json();
+        const batch = pJson.data || [];
+        allAsaasPayments.push(...batch);
+        if (batch.length < 100 || allAsaasPayments.length >= (pJson.totalCount || 0)) break;
+        offset += 100;
+      }
+
+      const paidPayments = allAsaasPayments.filter((p) =>
+        ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH'].includes(p.status)
+      );
+
+      // 2. Buscar todas as inscrições no Supabase (em lotes de 1000)
+      const allDbRegs: any[] = [];
+      let dbOffset = 0;
+      while (dbOffset < 10000) {
+        const { data: chunk, error: chunkErr } = await supabase
+          .from('registrations')
+          .select('*, athlete:athletes(*)')
+          .order('created_at', { ascending: false })
+          .range(dbOffset, dbOffset + 999);
+        if (chunkErr || !chunk || chunk.length === 0) break;
+        allDbRegs.push(...chunk);
+        if (chunk.length < 1000) break;
+        dbOffset += 1000;
+      }
+
+      const byPaymentId = new Map<string, any>();
+      const byProtocol = new Map<string, any>();
+      for (const r of allDbRegs) {
+        if (r.asaas_payment_id) byPaymentId.set(String(r.asaas_payment_id).trim(), r);
+        if (r.protocol) byProtocol.set(String(r.protocol).trim().toUpperCase(), r);
+      }
+
+      const reconciledProtocols: string[] = [];
+      const orphanPayments: Array<{ id: string; externalReference: string; value: number; dateCreated: string }> = [];
+      const nowIso = new Date().toISOString();
+
+      for (const pay of paidPayments) {
+        const refProto = pay.externalReference ? String(pay.externalReference).trim().toUpperCase() : '';
+        const matchedReg = byPaymentId.get(pay.id) || (refProto ? byProtocol.get(refProto) : null);
+
+        if (!matchedReg) {
+          orphanPayments.push({
+            id: pay.id,
+            externalReference: pay.externalReference || '',
+            value: pay.value,
+            dateCreated: pay.dateCreated,
+          });
+          continue;
+        }
+
+        if (matchedReg.status !== 'CONFIRMED') {
+          const finStatus = pay.status === 'RECEIVED' || pay.status === 'RECEIVED_IN_CASH' ? 'RECEIVED' : 'CONFIRMED';
+          await supabase
+            .from('registrations')
+            .update({
+              status: 'CONFIRMED',
+              financial_status: finStatus,
+              asaas_payment_id: matchedReg.asaas_payment_id || pay.id,
+              paid_at: matchedReg.paid_at || nowIso,
+              updated_at: nowIso,
+            })
+            .eq('id', matchedReg.id);
+
+          matchedReg.status = 'CONFIRMED';
+          reconciledProtocols.push(matchedReg.protocol);
+
+          // Disparar e-mail de confirmação caso ainda não tenha sido enviado
+          const rawNotes = typeof matchedReg.kit_notes === 'string' ? matchedReg.kit_notes : '';
+          if (!rawNotes.includes('CONFIRMATION_EMAIL_SENT:true') && isEmailConfigured() && matchedReg.athlete?.email) {
+            const codeMatch = rawNotes.match(/ACCESS_CODE:([A-Za-z0-9]+)/i);
+            const extractedCode = codeMatch ? codeMatch[1].toUpperCase() : Math.random().toString(36).substring(2, 8).toUpperCase();
+            try {
+              const sentOk = await sendConfirmationEmail({
+                athleteName: matchedReg.athlete.full_name || 'Atleta',
+                athleteEmail: matchedReg.athlete.email,
+                athleteCpf: matchedReg.athlete.cpf || '',
+                protocol: matchedReg.protocol,
+                accessCode: extractedCode,
+                category: matchedReg.category,
+                originType: matchedReg.origin_type,
+                gender: matchedReg.gender,
+                shirtSize: matchedReg.shirt_size,
+                status: 'CONFIRMED',
+                totalAmountCents: matchedReg.total_amount_cents,
+                baseAmountCents: matchedReg.base_amount_cents,
+                feeCents: matchedReg.processing_fee_cents,
+                paymentMethod: matchedReg.payment_method,
+              });
+              if (sentOk) {
+                const updatedNotes = updateNotesEmailFlag(
+                  rawNotes.includes('ACCESS_CODE:') ? rawNotes : `${rawNotes ? rawNotes + '|' : ''}ACCESS_CODE:${extractedCode}`,
+                  'CONFIRMATION'
+                );
+                await supabase
+                  .from('registrations')
+                  .update({ kit_notes: updatedNotes, updated_at: nowIso })
+                  .eq('id', matchedReg.id);
+              }
+            } catch {}
+          }
+        }
+      }
+
+      // 3. Recalcular contadores reais de camisas (incluindo guias PCD)
+      const nowDate = new Date();
+      const shirtCounts: Record<string, { reserved: number; confirmed: number }> = {
+        PP: { reserved: 0, confirmed: 0 },
+        P: { reserved: 0, confirmed: 0 },
+        M: { reserved: 0, confirmed: 0 },
+        G: { reserved: 0, confirmed: 0 },
+        GG: { reserved: 0, confirmed: 0 },
+        XG: { reserved: 0, confirmed: 0 },
+      };
+
+      for (const r of allDbRegs) {
+        const sz = r.shirt_size || 'M';
+        if (!shirtCounts[sz]) shirtCounts[sz] = { reserved: 0, confirmed: 0 };
+        const isConf = r.status === 'CONFIRMED';
+        const isRes = r.status === 'RESERVED' && (!r.reservation_expires_at || new Date(r.reservation_expires_at) > nowDate);
+
+        if (isConf) shirtCounts[sz].confirmed++;
+        else if (isRes) shirtCounts[sz].reserved++;
+
+        if (typeof r.kit_notes === 'string') {
+          const mPcd = r.kit_notes.match(/PCD_META:(\{.*?\})/);
+          if (mPcd) {
+            try {
+              const meta = JSON.parse(mPcd[1]);
+              if (meta?.hasGuide && meta?.guideShirtSize && shirtCounts[meta.guideShirtSize]) {
+                if (isConf) shirtCounts[meta.guideShirtSize].confirmed++;
+                else if (isRes) shirtCounts[meta.guideShirtSize].reserved++;
+              }
+            } catch {}
+          }
+        }
+      }
+
+      for (const [s, c] of Object.entries(shirtCounts)) {
+        await supabase
+          .from('shirt_inventory')
+          .update({
+            total_stock: 9999,
+            is_active: true,
+            reserved_count: c.reserved,
+            confirmed_count: c.confirmed,
+            updated_at: nowIso,
+          })
+          .eq('size', s);
+      }
+
+      const totalConfirmedInDb = allDbRegs.filter((r) => r.status === 'CONFIRMED').length;
+
+      return res.status(200).json({
+        success: true,
+        totalDbRegistrations: allDbRegs.length,
+        totalConfirmedInDb,
+        totalAsaasPaid: paidPayments.length,
+        reconciledCount: reconciledProtocols.length,
+        reconciledProtocols,
+        orphanPaymentsCount: orphanPayments.length,
+        orphanPayments,
+        message:
+          reconciledProtocols.length > 0
+            ? `Sincronização concluída: ${reconciledProtocols.length} inscrição(ões) paga(s) no Asaas foram confirmadas agora! Total de confirmadas no banco: ${totalConfirmedInDb}.`
+            : `Auditoria concluída: todas as ${totalConfirmedInDb} inscrições confirmadas e cobranças Asaas estão 100% sincronizadas (${allDbRegs.length} registros totais no banco).`,
+      });
+    }
+
+    // 1.4 Limpeza completa para início da Fase de Produção Real (bloqueada quando há inscrições confirmadas)
     if (req.method === 'POST' && req.body?.action === 'reset-production') {
+      const session = requireAdminSession(req, res, ['ADMIN_GERAL']);
+      if (!session) return;
+
       if (supabase) {
+        const { count: confirmedInProd } = await supabase
+          .from('registrations')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'CONFIRMED');
+
+        if ((confirmedInProd || 0) > 0) {
+          return res.status(403).json({
+            error: `Operação bloqueada por segurança: existem ${confirmedInProd} inscrições confirmadas em produção.`,
+          });
+        }
+
         const { data: allRegs } = await supabase.from('registrations').select('id');
         const regCount = allRegs?.length || 0;
 
@@ -890,6 +1141,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 1. DELETE: Excluir ou cancelar inscrição específica ou limpar testes
     if (req.method === 'DELETE' || (req.method === 'POST' && (req.body?.action === 'delete' || req.body?.action === 'clear-tests'))) {
+      const session = requireAdminSession(req, res, ['ADMIN_GERAL']);
+      if (!session) return;
+
       const id = (req.query.id as string) || req.body?.id;
       const protocol = (req.query.protocol as string) || req.body?.protocol;
       const action = req.body?.action || req.query.action;
@@ -983,48 +1237,85 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json({ success: true, message: 'Inscrição removida da memória.' });
     }
 
-    // 2. GET: Listar inscrições com paginação e busca robusta
-    const page = parseInt((req.query.page as string) || '1', 10);
-    const pageSize = parseInt((req.query.pageSize as string) || '20', 10);
-    const search = ((req.query.search as string) || '').trim();
+    // 2. GET: Listar inscrições com paginação e busca robusta (exige operador autenticado)
+    if (req.method !== 'GET') {
+      return res.status(405).json({ error: 'Método ou ação inválida.' });
+    }
+    const session = requireAdminSession(req, res);
+    if (!session) return;
+
+    const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
+    const pageSize = Math.min(5000, Math.max(1, parseInt((req.query.pageSize as string) || '2000', 10) || 2000));
+    const search = sanitizePostgrestToken((req.query.search as string) || '');
     const category = (req.query.category as string) || 'ALL';
     const status = (req.query.status as string) || 'ALL';
 
     if (supabase) {
-      let query = supabase
-        .from('registrations')
-        .select('*, athlete:athletes(*)', { count: 'exact' });
-
-      if (category !== 'ALL') {
-        query = query.eq('category', category);
-      }
-      if (status !== 'ALL') {
-        query = query.eq('status', status);
-      }
+      let matchedAthleteIds: string[] | null = null;
       if (search) {
-        // Buscar atletas com match em nome ou CPF
         const { data: matchedAthletes } = await supabase
           .from('athletes')
           .select('id')
           .or(`full_name.ilike.%${search}%,cpf.ilike.%${search}%`);
 
-        const athleteIds = (matchedAthletes || []).map((a) => a.id);
-        if (athleteIds.length > 0) {
-          query = query.or(`protocol.ilike.%${search}%,athlete_id.in.(${athleteIds.join(',')})`);
-        } else {
-          query = query.ilike('protocol', `%${search}%`);
-        }
+        matchedAthleteIds = (matchedAthletes || [])
+          .map((a) => String(a.id || ''))
+          .filter((aid) => /^[0-9a-f-]{36}$/i.test(aid));
       }
 
+      const buildFilteredQuery = () => {
+        let q = supabase
+          .from('registrations')
+          .select('*, athlete:athletes(*)', { count: 'exact' });
+
+        if (category !== 'ALL') {
+          q = q.eq('category', category);
+        }
+        if (status !== 'ALL') {
+          q = q.eq('status', status);
+        }
+        if (search) {
+          if (matchedAthleteIds && matchedAthleteIds.length > 0) {
+            q = q.or(`protocol.ilike.%${search}%,athlete_id.in.(${matchedAthleteIds.join(',')})`);
+          } else {
+            q = q.ilike('protocol', `%${search}%`);
+          }
+        }
+        return q;
+      };
+
+      // Buscar em blocos de até 1000 linhas para contornar o limite padrão max-rows (1000) do PostgREST/Supabase
       const from = (page - 1) * pageSize;
       const to = from + pageSize - 1;
-      const { data, count, error } = await query.range(from, to).order('created_at', { ascending: false });
+      const data: any[] = [];
+      let totalCountFromDb = 0;
+      let cursor = from;
+      const POSTGREST_CHUNK = 1000;
 
-      if (error) {
-        throw error;
+      while (cursor <= to) {
+        const chunkEnd = Math.min(cursor + POSTGREST_CHUNK - 1, to);
+        const { data: chunkData, count: chunkCount, error } = await buildFilteredQuery()
+          .order('created_at', { ascending: false })
+          .range(cursor, chunkEnd);
+
+        if (error) {
+          throw error;
+        }
+        if (typeof chunkCount === 'number') {
+          totalCountFromDb = chunkCount;
+        }
+        const rows = chunkData || [];
+        data.push(...rows);
+
+        if (rows.length < chunkEnd - cursor + 1) {
+          break;
+        }
+        cursor = chunkEnd + 1;
       }
 
-      // Conciliação automática em tempo real com Asaas para reservas Pix pendentes recentes
+      const count = totalCountFromDb || data.length;
+
+      // Conciliação automática em tempo real com Asaas para reservas Pix pendentes ou recém-expiradas (pagamento tardio)
       const asaasKey = normalizeKey(process.env.ASAAS_API_KEY || '');
       const asaasEnv = normalizeKey(process.env.ASAAS_ENVIRONMENT || '').toLowerCase();
       const isProdAsaas =
@@ -1035,9 +1326,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? 'https://api.asaas.com/v3'
         : 'https://api-sandbox.asaas.com/v3';
 
+      const recentCutoffMs = Date.now() - 72 * 60 * 60 * 1000; // últimas 72h
       const pendingRows = (data || [])
-        .filter((r: any) => r.status === 'RESERVED' && r.asaas_payment_id && !String(r.asaas_payment_id).startsWith('pay_mock_'))
-        .slice(0, 8);
+        .filter((r: any) => {
+          if (!r.asaas_payment_id || String(r.asaas_payment_id).startsWith('pay_mock_')) return false;
+          if (r.status === 'RESERVED') return true;
+          if (r.status === 'EXPIRED' && r.created_at && new Date(r.created_at).getTime() >= recentCutoffMs) return true;
+          return false;
+        })
+        .slice(0, 12);
 
       if (asaasKey && pendingRows.length > 0) {
         await Promise.all(
@@ -1052,6 +1349,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               if (!payRes.ok) return;
               const payJson = await payRes.json();
               if (!['CONFIRMED', 'RECEIVED'].includes(payJson.status)) return;
+              const expectedReais = Number(row.total_amount_cents || 0) / 100;
+              const paidValue = Number(payJson.value || 0);
+              if (expectedReais > 0 && paidValue + 0.01 < expectedReais) return;
 
               const nowIso = new Date().toISOString();
               row.status = 'CONFIRMED';
@@ -1136,11 +1436,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         );
       }
 
+      const canViewAccessCode = ['ADMIN_GERAL', 'ATENDIMENTO'].includes(session.role);
       const enrichedItems = (data || []).map((row: any) => {
         const notes = typeof row.kit_notes === 'string' ? row.kit_notes : '';
-        if (!row.access_code && notes) {
+        if (canViewAccessCode && !row.access_code && notes) {
           const m = notes.match(/ACCESS_CODE:([A-Za-z0-9]+)/);
           if (m) row.access_code = m[1];
+        } else if (!canViewAccessCode) {
+          delete row.access_code;
+          if (notes) {
+            row.kit_notes = notes.replace(/\|?ACCESS_CODE:[A-Za-z0-9]+/gi, '').replace(/^\|/, '');
+          }
+        }
+        delete row.access_code_hash;
+        if (row.status !== 'RESERVED') {
+          delete row.asaas_pix_qr_code;
         }
         if (!row.batch_id && notes) {
           const m = notes.match(/\|BATCH:([A-Za-z0-9_-]+)/);

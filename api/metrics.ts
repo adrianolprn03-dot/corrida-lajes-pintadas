@@ -1,12 +1,20 @@
 // ==============================================================================
 // VERCEL SERVERLESS FUNCTION: /api/metrics
-// Monitoramento aprofundado: latência p95, erros, banco, estoque e pagamentos
+// Monitoramento operacional restrito a operadores autenticados
 // ==============================================================================
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { memoryStore, asaasMetrics } from './lib/state.js';
+import { memoryStore, asaasMetrics } from './_lib/state.js';
+import { applyCors, requireAdminSession } from './_lib/security.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (applyCors(req, res, 'GET, OPTIONS', true)) {
+    return;
+  }
+
+  const session = requireAdminSession(req, res);
+  if (!session) return;
+
   const shirtStats: Record<string, { total: number; reserved: number; confirmed: number; available: number }> = {};
   for (const [size, s] of memoryStore.shirts.entries()) {
     shirtStats[size] = {

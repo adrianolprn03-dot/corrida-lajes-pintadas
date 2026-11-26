@@ -43,7 +43,7 @@ const STORAGE_KEYS = {
   OPERATORS: 'lp_race_admin_operators_v1',
 };
 
-// Operadores Padrão Oficiais do Evento com Perfis de Acesso
+// Perfis Operacionais Padrão do Evento (credenciais gerenciadas exclusivamente no servidor)
 export const INITIAL_OPERATORS: AdminOperator[] = [
   {
     id: 'op-admin',
@@ -53,7 +53,6 @@ export const INITIAL_OPERATORS: AdminOperator[] = [
     email: 'admin@lajespintadas.rn.gov.br',
     isActive: true,
     createdAt: '2026-01-01T08:00:00Z',
-    password: 'admin123',
   },
   {
     id: 'op-atendimento',
@@ -63,7 +62,6 @@ export const INITIAL_OPERATORS: AdminOperator[] = [
     email: 'atendimento@lajespintadas.rn.gov.br',
     isActive: true,
     createdAt: '2026-01-01T08:00:00Z',
-    password: 'atendimento123',
   },
   {
     id: 'op-financeiro',
@@ -73,7 +71,6 @@ export const INITIAL_OPERATORS: AdminOperator[] = [
     email: 'financas@lajespintadas.rn.gov.br',
     isActive: true,
     createdAt: '2026-01-01T08:00:00Z',
-    password: 'financeiro123',
   },
   {
     id: 'op-kit',
@@ -83,7 +80,6 @@ export const INITIAL_OPERATORS: AdminOperator[] = [
     email: 'kits@lajespintadas.rn.gov.br',
     isActive: true,
     createdAt: '2026-01-01T08:00:00Z',
-    password: 'kit123',
   },
 ];
 
@@ -816,6 +812,7 @@ class StorageService {
     try {
       const apiResponse = await fetch('/api/create-reservation', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: submission.fullName,
@@ -836,7 +833,6 @@ class StorageService {
           casaProofType: submission.casaProofType,
           shirtSize: submission.shirtSize,
           paymentMethod: submission.paymentMethod,
-          creditCard: submission.creditCard,
           isPcd: submission.originType === 'PCD',
           pcdType: submission.pcdType,
           pcdCid: submission.pcdCid,
@@ -882,8 +878,8 @@ class StorageService {
           status: isPaid ? 'CONFIRMED' : 'RESERVED',
           financialStatus: isPaid ? 'CONFIRMED' : 'PENDING',
           paidAt: isPaid ? (data.paid_at || new Date().toISOString()) : undefined,
-          creditCardBrand: data.credit_card_brand || (submission.creditCard ? 'CARTÃO DE CRÉDITO' : undefined),
-          creditCardLastDigits: data.credit_card_last_digits || (submission.creditCard?.number ? submission.creditCard.number.replace(/\D/g, '').slice(-4) : undefined),
+          creditCardBrand: data.credit_card_brand || undefined,
+          creditCardLastDigits: data.credit_card_last_digits || undefined,
           paymentMethod: submission.paymentMethod,
           baseAmountCents: data.base_amount_cents ?? pricing.baseAmountCents,
           processingFeeCents: data.fee_cents ?? pricing.feeCents,
@@ -1286,109 +1282,97 @@ class StorageService {
     };
   }
 
+  private sanitizeOperatorsCache(ops: AdminOperator[]): AdminOperator[] {
+    return ops.map(({ password: _ignored, ...safeOp }) => safeOp);
+  }
+
   // Gestão de Operadores e Perfis de Acesso ao Painel Admin
   getAdminOperators(): AdminOperator[] {
     let ops = this.getLocal<AdminOperator[]>(STORAGE_KEYS.OPERATORS, INITIAL_OPERATORS);
     if (!ops || ops.length === 0) {
-      ops = INITIAL_OPERATORS;
-      this.setLocal(STORAGE_KEYS.OPERATORS, INITIAL_OPERATORS);
-      return ops;
+      const sanitizedDefaults = this.sanitizeOperatorsCache(INITIAL_OPERATORS);
+      this.setLocal(STORAGE_KEYS.OPERATORS, sanitizedDefaults);
+      return sanitizedDefaults;
     }
 
-    // Normalização defensiva: cura dados legados do LocalStorage sem senhas
+    // Nunca armazenar nem expor senhas em texto plano no LocalStorage do navegador
     let modified = false;
-    const defaultPasswords: Record<string, string> = {
-      admin: 'admin123',
-      atendimento: 'atendimento123',
-      financeiro: 'financeiro123',
-      kit: 'kit123',
-    };
-
-    ops = ops.map((op) => {
+    const sanitized = ops.map((op) => {
+      if (op.password !== undefined) modified = true;
       const u = op.username.toLowerCase();
-      let updatedOp = { ...op };
-      if (!updatedOp.password && defaultPasswords[u]) {
-        updatedOp.password = defaultPasswords[u];
+      const { password: _ignored, ...rest } = op;
+      if (u === 'admin' && !rest.isActive) {
         modified = true;
+        return { ...rest, isActive: true };
       }
-      if (u === 'admin' && !updatedOp.isActive) {
-        updatedOp.isActive = true;
-        modified = true;
-      }
-      return updatedOp;
+      return rest;
     });
 
-    // Garantir que pelo menos o Administrador Geral exista para evitar bloqueio total
-    if (!ops.some((o) => o.username.toLowerCase() === 'admin')) {
-      ops.unshift(INITIAL_OPERATORS[0]);
+    if (!sanitized.some((o) => o.username.toLowerCase() === 'admin')) {
+      sanitized.unshift({ ...INITIAL_OPERATORS[0] });
       modified = true;
     }
 
     if (modified) {
-      this.setLocal(STORAGE_KEYS.OPERATORS, ops);
+      this.setLocal(STORAGE_KEYS.OPERATORS, sanitized);
     }
 
-    return ops;
+    return sanitized;
   }
 
   async saveAdminOperator(operator: AdminOperator): Promise<AdminOperator[]> {
     const ops = this.getAdminOperators();
     const cleanUser = operator.username.trim().toLowerCase();
-    const idx = ops.findIndex(
+    const existing = ops.find(
       (o) => o.id === operator.id || o.username.toLowerCase() === cleanUser
     );
+    const cleanPass = operator.password?.trim() || '';
 
-    let finalOp: AdminOperator;
-
-    if (idx >= 0) {
-      const existing = ops[idx];
-      // Preservar a senha existente caso não tenha sido informada uma nova na edição
-      const passwordToKeep = operator.password && operator.password.trim() !== '' 
-        ? operator.password.trim() 
-        : existing.password || 'admin123';
-
-      finalOp = {
-        ...existing,
-        ...operator,
-        username: cleanUser,
-        name: operator.name.trim(),
-        email: operator.email?.trim() !== undefined ? operator.email.trim() : existing.email,
-        password: passwordToKeep,
-        isActive: operator.isActive !== undefined ? operator.isActive : existing.isActive,
-      };
-      ops[idx] = finalOp;
-    } else {
-      finalOp = {
-        ...operator,
-        id: operator.id || `op-${Date.now()}`,
-        username: cleanUser,
-        name: operator.name.trim(),
-        email: operator.email?.trim() || '',
-        password: operator.password?.trim() || 'admin123',
-        isActive: operator.isActive !== undefined ? operator.isActive : true,
-        createdAt: operator.createdAt || new Date().toISOString(),
-      };
-      ops.push(finalOp);
+    if (!existing && cleanPass.length < 8) {
+      throw new Error('Para criar um novo operador, informe uma senha com no mínimo 8 caracteres.');
+    }
+    if (cleanPass && cleanPass.length < 8) {
+      throw new Error('A senha do operador deve conter no mínimo 8 caracteres.');
     }
 
-    this.setLocal(STORAGE_KEYS.OPERATORS, ops);
+    const payload: Record<string, any> = {
+      id: existing?.id || operator.id || `op-${Date.now()}`,
+      username: cleanUser,
+      name: operator.name.trim(),
+      role: operator.role,
+      email: operator.email?.trim() || existing?.email || '',
+      isActive: operator.isActive !== undefined ? operator.isActive : (existing?.isActive ?? true),
+      createdAt: existing?.createdAt || operator.createdAt || new Date().toISOString(),
+    };
+    if (cleanPass) {
+      payload.password = cleanPass;
+    }
 
-    // Sincronizar e aguardar persistência no backend serverless (/api/admin-operators)
-    try {
-      const res = await fetch('/api/admin-operators', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'save', operator: finalOp }),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.operators && Array.isArray(json.operators) && json.operators.length > 0) {
-          this.setLocal(STORAGE_KEYS.OPERATORS, json.operators);
-          return json.operators;
-        }
-      }
-    } catch {}
-    return ops;
+    const res = await fetch('/api/admin-operators', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', operator: payload }),
+    });
+
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json.error || 'Falha ao salvar operador no servidor.');
+    }
+
+    if (json.operators && Array.isArray(json.operators) && json.operators.length > 0) {
+      const sanitized = this.sanitizeOperatorsCache(json.operators);
+      this.setLocal(STORAGE_KEYS.OPERATORS, sanitized);
+      return sanitized;
+    }
+
+    const nextOps = this.sanitizeOperatorsCache(
+      existing
+        ? ops.map((o) => (o.id === existing.id ? { ...o, ...payload } : o))
+        : [...ops, payload as AdminOperator]
+    );
+    this.setLocal(STORAGE_KEYS.OPERATORS, nextOps);
+    return nextOps;
   }
 
   async deleteAdminOperator(id: string): Promise<AdminOperator[]> {
@@ -1400,36 +1384,41 @@ class StorageService {
     if (target && target.username.toLowerCase() === 'admin') {
       throw new Error('Não é permitido excluir o Administrador Geral principal.');
     }
+
+    const res = await fetch('/api/admin-operators', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', id, username: target?.username }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json.error || 'Falha ao excluir operador no servidor.');
+    }
+
+    if (json.operators && Array.isArray(json.operators)) {
+      const sanitized = this.sanitizeOperatorsCache(json.operators);
+      this.setLocal(STORAGE_KEYS.OPERATORS, sanitized);
+      return sanitized;
+    }
+
     const filtered = ops.filter((o) => o.id !== id);
     this.setLocal(STORAGE_KEYS.OPERATORS, filtered);
-
-    // Sincronizar exclusão com o backend serverless
-    try {
-      const res = await fetch('/api/admin-operators', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'delete', id, username: target?.username }),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.operators && Array.isArray(json.operators)) {
-          this.setLocal(STORAGE_KEYS.OPERATORS, json.operators);
-          return json.operators;
-        }
-      }
-    } catch {}
     return filtered;
   }
 
   // Sincronizar operadores locais com o servidor Vercel / Supabase
   async syncOperatorsWithServer(): Promise<AdminOperator[]> {
     try {
-      const res = await fetch('/api/admin-operators');
+      const res = await fetch('/api/admin-operators', {
+        credentials: 'same-origin',
+      });
       if (res.ok) {
         const json = await res.json();
         if (json.operators && Array.isArray(json.operators) && json.operators.length > 0) {
-          this.setLocal(STORAGE_KEYS.OPERATORS, json.operators);
-          return json.operators;
+          const sanitized = this.sanitizeOperatorsCache(json.operators);
+          this.setLocal(STORAGE_KEYS.OPERATORS, sanitized);
+          return sanitized;
         }
       }
     } catch {}
@@ -1447,7 +1436,9 @@ class StorageService {
   }> {
     const start = performance.now();
     try {
-      const res = await fetch('/api/health');
+      const res = await fetch('/api/health', {
+        credentials: 'same-origin',
+      });
       const latency = Math.round(performance.now() - start);
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -1472,92 +1463,142 @@ class StorageService {
     };
   }
 
-  // Obter Lista Completa de Inscrições (Admin)
+  // Obter Lista Completa de Inscrições (Admin) — sem truncamento em 200 registros
   async getAdminRegistrations(): Promise<Registration[]> {
+    const mapRow = (d: any): Registration => {
+      let pcdMeta: any = null;
+      if (d.kit_notes && typeof d.kit_notes === 'string') {
+        const matchPcd = d.kit_notes.match(/PCD_META:(\{.*?\})/);
+        if (matchPcd) {
+          try { pcdMeta = JSON.parse(matchPcd[1]); } catch {}
+        }
+      }
+      const isPcd = Boolean(
+        d.is_pcd ||
+        pcdMeta?.isPcd ||
+        d.origin_type === 'PCD' ||
+        (typeof d.category === 'string' && d.category.includes('PCD'))
+      );
+
+      return {
+        id: d.id,
+        athleteId: d.athlete_id,
+        protocol: d.protocol,
+        category: d.category,
+        originType: d.origin_type,
+        gender: d.gender,
+        casaProofType: d.casa_proof_type,
+        shirtSize: d.shirt_size,
+        status: d.status,
+        financialStatus: d.financial_status,
+        paymentMethod: d.payment_method,
+        baseAmountCents: d.base_amount_cents,
+        processingFeeCents: d.processing_fee_cents,
+        totalAmountCents: d.total_amount_cents,
+        asaasPaymentId: d.asaas_payment_id,
+        asaasInvoiceUrl: d.asaas_invoice_url,
+        asaasPixQrCode: d.asaas_pix_qr_code ? (d.asaas_pix_qr_code.startsWith('data:image') || d.asaas_pix_qr_code.startsWith('http') ? d.asaas_pix_qr_code : `data:image/png;base64,${d.asaas_pix_qr_code.trim()}`) : null,
+        asaasPixCopyPaste: d.asaas_pix_copy_paste,
+        reservationExpiresAt: d.reservation_expires_at,
+        paidAt: d.paid_at,
+        kitDelivered: d.kit_delivered,
+        kitDeliveredAt: d.kit_delivered_at,
+        kitDeliveredBy: d.kit_delivered_by,
+        kitNotes: d.kit_notes,
+        createdAt: d.created_at,
+        updatedAt: d.updated_at,
+        channel: d.channel || 'ONLINE',
+        documentVerificationStatus: d.document_verification_status || (d.origin_type === 'CASA' ? 'APROVADO' : undefined),
+        documentTypePresented: d.document_type_presented || null,
+        documentVerificationNotes: d.document_verification_notes || null,
+        documentCheckedBy: d.document_checked_by || null,
+        documentCheckedAt: d.document_checked_at || null,
+        attendantName: d.attendant_name || null,
+        attendantId: d.attendant_id || null,
+        batchId: d.batch_id || (extractBatchId(d) !== LEGACY_BATCH_ID ? extractBatchId(d) : null),
+        batchName: d.batch_name || null,
+        isPcd,
+        pcdType: d.pcd_type || pcdMeta?.pcdType,
+        pcdCid: d.pcd_cid || pcdMeta?.pcdCid || null,
+        hasGuide: Boolean(d.has_guide ?? pcdMeta?.hasGuide),
+        guideName: d.guide_name || pcdMeta?.guideName || null,
+        guideCpf: d.guide_cpf || pcdMeta?.guideCpf || null,
+        guidePhone: d.guide_phone || pcdMeta?.guidePhone || null,
+        guideShirtSize: d.guide_shirt_size || pcdMeta?.guideShirtSize || null,
+        athlete: d.athlete ? {
+          fullName: d.athlete.full_name,
+          cpf: d.athlete.cpf,
+          birthDate: d.athlete.birth_date,
+          email: d.athlete.email,
+          phone: d.athlete.phone,
+          city: d.athlete.city,
+          state: d.athlete.state,
+          team: d.athlete.team,
+        } : undefined,
+      };
+    };
+
     try {
-      const apiRes = await fetch(`/api/admin-registrations?pageSize=500&t=${Date.now()}`, {
+      const pageSize = 5000;
+      const apiRes = await fetch(`/api/admin-registrations?page=1&pageSize=${pageSize}&t=${Date.now()}`, {
+        credentials: 'same-origin',
         cache: 'no-store',
         headers: {
           'Cache-Control': 'no-cache, no-store, must-revalidate',
           'Pragma': 'no-cache',
         },
       });
+
+      if (apiRes.status === 401) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('lp-admin-unauthorized'));
+        }
+        return [];
+      }
+
       if (apiRes.ok) {
         const json = await apiRes.json();
         if (json.items && Array.isArray(json.items)) {
-          const mapped: Registration[] = json.items.map((d: any) => {
-            let pcdMeta: any = null;
-            if (d.kit_notes && typeof d.kit_notes === 'string') {
-              const matchPcd = d.kit_notes.match(/PCD_META:(\{.*?\})/);
-              if (matchPcd) {
-                try { pcdMeta = JSON.parse(matchPcd[1]); } catch {}
-              }
-            }
-            const isPcd = Boolean(
-              d.is_pcd ||
-              pcdMeta?.isPcd ||
-              d.origin_type === 'PCD' ||
-              (typeof d.category === 'string' && d.category.includes('PCD'))
-            );
+          let allRawItems = [...json.items];
+          const totalPages = Number(json.totalPages || 1);
+          const effectivePageSize = Number(json.pageSize || pageSize);
 
-            return {
-              id: d.id,
-              athleteId: d.athlete_id,
-              protocol: d.protocol,
-              category: d.category,
-              originType: d.origin_type,
-              gender: d.gender,
-              casaProofType: d.casa_proof_type,
-              shirtSize: d.shirt_size,
-              status: d.status,
-              financialStatus: d.financial_status,
-              paymentMethod: d.payment_method,
-              baseAmountCents: d.base_amount_cents,
-              processingFeeCents: d.processing_fee_cents,
-              totalAmountCents: d.total_amount_cents,
-              asaasPaymentId: d.asaas_payment_id,
-              asaasInvoiceUrl: d.asaas_invoice_url,
-              asaasPixQrCode: d.asaas_pix_qr_code ? (d.asaas_pix_qr_code.startsWith('data:image') || d.asaas_pix_qr_code.startsWith('http') ? d.asaas_pix_qr_code : `data:image/png;base64,${d.asaas_pix_qr_code.trim()}`) : null,
-              asaasPixCopyPaste: d.asaas_pix_copy_paste,
-              reservationExpiresAt: d.reservation_expires_at,
-              paidAt: d.paid_at,
-              kitDelivered: d.kit_delivered,
-              kitDeliveredAt: d.kit_delivered_at,
-              kitDeliveredBy: d.kit_delivered_by,
-              kitNotes: d.kit_notes,
-              createdAt: d.created_at,
-              updatedAt: d.updated_at,
-              channel: d.channel || 'ONLINE',
-              documentVerificationStatus: d.document_verification_status || (d.origin_type === 'CASA' ? 'APROVADO' : undefined),
-              documentTypePresented: d.document_type_presented || null,
-              documentVerificationNotes: d.document_verification_notes || null,
-              documentCheckedBy: d.document_checked_by || null,
-              documentCheckedAt: d.document_checked_at || null,
-              attendantName: d.attendant_name || null,
-              attendantId: d.attendant_id || null,
-              batchId: d.batch_id || (extractBatchId(d) !== LEGACY_BATCH_ID ? extractBatchId(d) : null),
-              batchName: d.batch_name || null,
-              isPcd,
-              pcdType: d.pcd_type || pcdMeta?.pcdType,
-              pcdCid: d.pcd_cid || pcdMeta?.pcdCid || null,
-              hasGuide: Boolean(d.has_guide ?? pcdMeta?.hasGuide),
-              guideName: d.guide_name || pcdMeta?.guideName || null,
-              guideCpf: d.guide_cpf || pcdMeta?.guideCpf || null,
-              guidePhone: d.guide_phone || pcdMeta?.guidePhone || null,
-              guideShirtSize: d.guide_shirt_size || pcdMeta?.guideShirtSize || null,
-              athlete: d.athlete ? {
-                fullName: d.athlete.full_name,
-                cpf: d.athlete.cpf,
-                birthDate: d.athlete.birth_date,
-                email: d.athlete.email,
-                phone: d.athlete.phone,
-                city: d.athlete.city,
-                state: d.athlete.state,
-                team: d.athlete.team,
-              } : undefined,
-            };
+          // Caso o servidor pagine (ex.: mais páginas disponíveis), buscar todas as páginas restantes automaticamente
+          if (totalPages > 1 && totalPages <= 25) {
+            const extraPromises: Promise<any[]>[] = [];
+            for (let p = 2; p <= totalPages; p++) {
+              extraPromises.push(
+                fetch(`/api/admin-registrations?page=${p}&pageSize=${effectivePageSize}&t=${Date.now()}`, {
+                  credentials: 'same-origin',
+                  cache: 'no-store',
+                })
+                  .then((r) => (r.ok ? r.json() : { items: [] }))
+                  .then((j) => (Array.isArray(j.items) ? j.items : []))
+                  .catch(() => [])
+              );
+            }
+            const extraChunks = await Promise.all(extraPromises);
+            for (const chunk of extraChunks) {
+              allRawItems.push(...chunk);
+            }
+          }
+
+          // Garantir unicidade por ID preservando a ordem mais recente
+          const seenIds = new Set<string>();
+          const uniqueRaw = allRawItems.filter((item) => {
+            const key = item.id || item.protocol;
+            if (!key || seenIds.has(key)) return false;
+            seenIds.add(key);
+            return true;
           });
-          this.setLocal(STORAGE_KEYS.REGISTRATIONS, mapped);
+
+          const mapped: Registration[] = uniqueRaw.map(mapRow);
+
+          // Compactar cópia em cache local (remover QR Codes Base64 pesados de inscrições já resolvidas para nunca estourar 5MB do LocalStorage)
+          const lightweightCache = mapped.map((reg) =>
+            reg.status === 'RESERVED' ? reg : { ...reg, asaasPixQrCode: null }
+          );
+          this.setLocal(STORAGE_KEYS.REGISTRATIONS, lightweightCache);
           return mapped;
         }
       }
@@ -1565,6 +1606,30 @@ class StorageService {
       console.warn('Falha ao buscar inscrições via API admin, usando local:', e);
     }
     return this.getLocal<Registration[]>(STORAGE_KEYS.REGISTRATIONS, []);
+  }
+
+  // Sincronização e Auditoria Completa Asaas <-> Banco Supabase
+  async reconcileAllAsaasPayments(): Promise<{
+    success: boolean;
+    totalDbRegistrations: number;
+    totalConfirmedInDb: number;
+    totalAsaasPaid: number;
+    reconciledCount: number;
+    reconciledProtocols: string[];
+    orphanPaymentsCount: number;
+    message: string;
+  }> {
+    const res = await fetch('/api/admin-registrations', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reconcile-asaas-all' }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json.error || 'Falha ao sincronizar pagamentos com o Asaas.');
+    }
+    return json;
   }
 
   // Consulta de inscrição existente por CPF (usada pelo Atendimento Presencial)

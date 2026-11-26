@@ -125,6 +125,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     try {
       const res = await fetch('/api/test-email', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ toEmail: testEmail, athleteName: testName }),
       });

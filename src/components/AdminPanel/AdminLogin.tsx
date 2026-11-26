@@ -11,9 +11,8 @@ import {
   DollarSign,
   Shirt
 } from 'lucide-react';
-import { AdminRole, AdminOperator } from '../../types';
+import { AdminRole } from '../../types';
 import { storageService } from '../../services/storage';
-import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 
 interface AdminLoginProps {
   onLoginSuccess: (operator: { username: string; role: AdminRole; name: string }) => void;
@@ -46,91 +45,38 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
       return;
     }
 
-    // 1. Autenticação prioritária via API Serverless (/api/admin-operators) sincronizada com o banco
-    let serverResponded = false;
+    // Autenticação exclusiva no servidor (/api/admin-operators) com sessão assinada em cookie HttpOnly
     try {
       const res = await fetch('/api/admin-operators', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'auth', username: cleanInput, password: cleanPass }),
       });
-      serverResponded = true;
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.operator) {
-          const sessionData = {
-            username: json.operator.username,
-            role: json.operator.role as AdminRole,
-            name: json.operator.name,
-            loggedAt: new Date().toISOString(),
-          };
-          localStorage.setItem('lp_admin_session', JSON.stringify(sessionData));
-          storageService.syncOperatorsWithServer().catch(() => {});
-          onLoginSuccess(sessionData);
-          setIsLoading(false);
-          return;
-        }
+
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success && json.operator) {
+        const sessionData = {
+          username: json.operator.username,
+          role: json.operator.role as AdminRole,
+          name: json.operator.name,
+          loggedAt: new Date().toISOString(),
+        };
+        localStorage.setItem('lp_admin_session', JSON.stringify(sessionData));
+        storageService.syncOperatorsWithServer().catch(() => {});
+        onLoginSuccess(sessionData);
+        setIsLoading(false);
+        return;
       }
+
+      setError(json.error || 'Credenciais incorretas. Verifique o usuário/e-mail e a senha digitados.');
+      setIsLoading(false);
+      return;
     } catch {
-      // Sem conexão com a API: prossegue para validação local
+      setError('Falha ao conectar com o servidor de autenticação. Tente novamente.');
+      setIsLoading(false);
+      return;
     }
-
-    // 2. Fallback local somente quando a API estiver offline
-    if (!serverResponded) {
-      const operators = storageService.getAdminOperators();
-      const op = operators.find(
-        (o) =>
-          o.username.toLowerCase() === cleanInput ||
-          (o.email && o.email.toLowerCase() === cleanInput)
-      );
-
-      if (op) {
-        if (!op.isActive) {
-          setError('Este usuário operador foi desativado pela administração.');
-          setIsLoading(false);
-          return;
-        }
-
-        if (op.password === cleanPass) {
-          const sessionData = {
-            username: op.username,
-            role: op.role,
-            name: op.name,
-            loggedAt: new Date().toISOString(),
-          };
-          localStorage.setItem('lp_admin_session', JSON.stringify(sessionData));
-          onLoginSuccess(sessionData);
-          setIsLoading(false);
-          return;
-        }
-      }
-    }
-
-    // 3. Tentar autenticação direta no Supabase Auth caso seja conta de e-mail do Supabase
-    if (isSupabaseConfigured && supabase && cleanInput.includes('@')) {
-      try {
-        const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-          email: cleanInput,
-          password: cleanPass,
-        });
-
-        if (!authError && authData.user) {
-          const sessionData = {
-            username: authData.user.email?.split('@')[0] || 'admin',
-            role: 'ADMIN_GERAL' as AdminRole,
-            name: authData.user.email?.split('@')[0] || 'Administrador',
-            loggedAt: new Date().toISOString(),
-          };
-          localStorage.setItem('lp_admin_session', JSON.stringify(sessionData));
-          onLoginSuccess(sessionData);
-          setIsLoading(false);
-          return;
-        }
-      } catch {}
-    }
-
-    setError('Credenciais incorretas. Verifique o usuário/e-mail e a senha digitados.');
-    setIsLoading(false);
   };
 
   const handleSubmit = (e: React.FormEvent) => {

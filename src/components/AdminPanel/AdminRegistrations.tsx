@@ -783,6 +783,28 @@ export const AdminRegistrations: React.FC<AdminRegistrationsProps> = ({
             )}
 
             <button
+              onClick={async () => {
+                try {
+                  setIsReconciling(true);
+                  setActionMessage(null);
+                  const res = await storageService.reconcileAllAsaasPayments();
+                  setActionMessage({ type: 'success', text: `✓ ${res.message}` });
+                  onRefresh();
+                } catch (err: any) {
+                  setActionMessage({ type: 'error', text: err.message || 'Falha ao sincronizar com Asaas.' });
+                } finally {
+                  setIsReconciling(false);
+                }
+              }}
+              disabled={isReconciling}
+              className="flex items-center gap-2 px-3.5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
+              title="Cruza todas as cobranças pagas no Asaas com o banco de dados para recuperar/confirmar eventuais pagamentos tardios"
+            >
+              <RefreshCw className={`w-4 h-4 ${isReconciling ? 'animate-spin' : ''}`} />
+              <span>{isReconciling ? 'Auditando Asaas...' : 'Sincronizar Asaas'}</span>
+            </button>
+
+            <button
               onClick={handleExportExcel}
               className="flex items-center gap-2 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
               title="Exportar planilha Excel completa com Sexo, Tamanho da Camisa, Categoria e abas de resumo por camisa e aptos"

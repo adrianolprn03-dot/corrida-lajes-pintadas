@@ -11,10 +11,10 @@ O sistema foi desenvolvido sob medida para a Prefeitura Municipal de Lajes Pinta
 ### 2. Acesso ao Painel Administrativo
 - **Como acessar:**
   1. No topo da página inicial ou no rodapé institucional, clique no botão **"Painel Admin"**.
-  2. Insira as credenciais autorizadas:
-     - **Usuário Padrão:** `admin`
-     - **Senha Padrão:** `LajesPintadas2026!` (ou `admin123` em ambiente local).
-  3. A sessão é protegida localmente com controle de operador.
+  2. Insira o usuário/e-mail corporativo e a senha configurada para o seu operador:
+     - O operador administrador inicial é provisionado via variáveis de ambiente protegidas no servidor (`ADMIN_DEFAULT_USER` e `ADMIN_DEFAULT_PASS`).
+     - Os demais operadores são cadastrados na aba **Operadores & Segurança**, com senhas armazenadas exclusivamente via hash criptográfico `scrypt` no servidor.
+  3. A sessão administrativa é protegida no servidor por cookie `HttpOnly` assinado (`HMAC-SHA256`) com validação automática de perfil (RBAC).
 
 ---
 

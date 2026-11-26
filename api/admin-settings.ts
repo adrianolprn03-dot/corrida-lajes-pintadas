@@ -4,71 +4,26 @@
 // ==============================================================================
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { getBatchState, saveBatches } from './lib/state.js';
-
-function normalizeSupabaseUrl(rawUrl?: string): string {
-  if (!rawUrl) return '';
-  let url = rawUrl.trim().replace(/^["']|["']$/g, '');
-  const dashboardMatch = url.match(/supabase\.com\/dashboard\/project\/([a-z0-9_-]+)/i);
-  if (dashboardMatch) return `https://${dashboardMatch[1]}.supabase.co`;
-  url = url.replace(/\/rest\/v1\/?$/, '');
-  url = url.replace(/\/+$/, '');
-  return url;
-}
-
-function normalizeKey(rawKey?: string): string {
-  if (!rawKey) return '';
-  return rawKey
-    .replace(/\\n/g, '')
-    .replace(/\\r/g, '')
-    .replace(/[\r\n]+/g, '')
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .trim();
-}
-
-function getSupabase(): SupabaseClient | null {
-  const rawUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const rawKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SERVICE_ROLE_KEY ||
-    process.env.VITE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY;
-
-  const url = normalizeSupabaseUrl(rawUrl);
-  const key = normalizeKey(rawKey);
-
-  if (!url || !key) return null;
-
-  try {
-    return createClient(url, key, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-  } catch {
-    return null;
-  }
-}
+import { getBatchState, saveBatches } from './_lib/state.js';
+import { applyCors, getSupabase, requireAdminSession } from './_lib/security.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+  if (applyCors(req, res, 'GET, POST, OPTIONS', true)) {
+    return;
   }
 
   const supabase = getSupabase();
 
   if (req.method === 'POST') {
+    const session = requireAdminSession(req, res, ['ADMIN_GERAL']);
+    if (!session) return;
+
     const updates = req.body || {};
 
     // Lotes de inscrição (persistência própria, independente das demais colunas)
     if (updates.registrationBatches !== undefined) {
       try {
-        await saveBatches(supabase, updates.registrationBatches, updates.updatedBy);
+        await saveBatches(supabase, updates.registrationBatches, session.username || updates.updatedBy);
       } catch (err: any) {
         return res.status(500).json({ error: err.message || 'Erro ao salvar os lotes de inscrição.' });
       }
@@ -125,7 +80,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           // Persistir cotas no banco via audit_logs
           try {
             await supabase.from('audit_logs').insert({
-              actor_id: 'ADMIN',
+              actor_id: session.username,
               action: 'UPDATE_QUOTAS',
               resource_type: 'CATEGORY_QUOTAS',
               details: {
@@ -157,7 +112,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({ success: true, localOnly: true, batchState: localBatchState });
   }
 
-  // GET: Obter configurações direto do Supabase
+  // GET: Somente leitura (sem mutações implícitas de status)
   if (supabase) {
     try {
       const { data, error } = await supabase
@@ -168,15 +123,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (error) {
         return res.status(500).json({ error: error.message });
-      }
-
-      // Se status for PREPARATION no banco, auto-atualizar para OPEN
-      if (data && data.status === 'PREPARATION') {
-        await supabase
-          .from('event_settings')
-          .update({ status: 'OPEN', updated_at: new Date().toISOString() })
-          .eq('is_singleton', true);
-        data.status = 'OPEN';
       }
 
       // Garantir que valor base no banco seja válido (> 0)

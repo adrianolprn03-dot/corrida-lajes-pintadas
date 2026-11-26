@@ -5,48 +5,16 @@
 // ==============================================================================
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { AsaasClient, memoryStore, getBatchState, computeBatchPricing, DEFAULT_BASE_PRICE_CENTS } from './lib/state.js';
-import { sendConfirmationEmail } from './lib/email.js';
-
-function normalizeSupabaseUrl(rawUrl?: string): string {
-  if (!rawUrl) return '';
-  let url = rawUrl.trim().replace(/^["']|["']$/g, '');
-  const dashboardMatch = url.match(/supabase\.com\/dashboard\/project\/([a-z0-9_-]+)/i);
-  if (dashboardMatch) return `https://${dashboardMatch[1]}.supabase.co`;
-  url = url.replace(/\/rest\/v1\/?$/, '');
-  url = url.replace(/\/+$/, '');
-  return url;
-}
-
-function normalizeKey(rawKey?: string): string {
-  if (!rawKey) return '';
-  return rawKey
-    .replace(/\\n/g, '')
-    .replace(/\\r/g, '')
-    .replace(/[\r\n]+/g, '')
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .trim();
-}
-
-function getSupabase(): SupabaseClient | null {
-  const rawUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const rawKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SERVICE_ROLE_KEY ||
-    process.env.VITE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY;
-  const url = normalizeSupabaseUrl(rawUrl);
-  const key = normalizeKey(rawKey);
-  if (!url || !key) return null;
-  try {
-    return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  } catch {
-    return null;
-  }
-}
+import { AsaasClient, memoryStore, getBatchState, computeBatchPricing, DEFAULT_BASE_PRICE_CENTS } from './_lib/state.js';
+import { sendConfirmationEmail } from './_lib/email.js';
+import {
+  applyCors,
+  checkRateLimit,
+  getClientIp,
+  getSessionFromRequest,
+  getSupabase,
+  normalizeKey,
+} from './_lib/security.js';
 
 function isValidCPF(cpf: string): boolean {
   const clean = cpf.replace(/\D/g, '');
@@ -70,11 +38,24 @@ function formatBRL(cents: number): string {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (applyCors(req, res, 'POST, OPTIONS', true)) {
+    return;
+  }
+
   const startTime = Date.now();
   let reservationResult: any = null;
 
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const clientIp = getClientIp(req);
+  const rl = checkRateLimit(`create-reservation:${clientIp}`, 20, 10 * 60 * 1000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      error: `Limite temporário de tentativas atingido. Aguarde ${rl.retryAfterSec}s e tente novamente.`,
+    });
   }
 
   try {
@@ -119,6 +100,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const registrationChannel = channel === 'PRESENCIAL_PREFEITURA' ? 'PRESENCIAL_PREFEITURA' : 'ONLINE';
     const isPcdRegistration = originType === 'PCD' || Boolean(isPcd);
 
+    if (paymentMethod !== 'PIX' && paymentMethod !== 'CREDIT_CARD') {
+      return res.status(400).json({ error: 'Forma de pagamento inválida. Selecione PIX ou CREDIT_CARD.' });
+    }
+
+    // Política PCI-DSS: este servidor não recebe nem transita números/CVV de cartão
+    if (creditCard && (creditCard.number || creditCard.ccv)) {
+      return res.status(400).json({
+        error: 'Coleta direta de cartão foi desativada por segurança. Atualize a página (F5) e conclua o pagamento no ambiente seguro Asaas.',
+      });
+    }
+
     // REGRA REGIMENTAL ESTREITA: Inscrições da categoria Casa são exclusivamente presenciais na sede da Prefeitura
     if (originType === 'CASA' && registrationChannel !== 'PRESENCIAL_PREFEITURA') {
       return res.status(403).json({
@@ -126,8 +118,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    if (registrationChannel === 'PRESENCIAL_PREFEITURA' && !attendantName) {
-      return res.status(400).json({ error: 'Identificação do servidor atendente é obrigatória para inscrições presenciais.' });
+    // Atendimento presencial requer sessão autenticada de operador autorizado
+    let verifiedAttendantName = attendantName;
+    let verifiedAttendantId = attendantId;
+    if (registrationChannel === 'PRESENCIAL_PREFEITURA') {
+      const operatorSession = getSessionFromRequest(req);
+      if (!operatorSession || !['ADMIN_GERAL', 'ATENDIMENTO'].includes(operatorSession.role)) {
+        return res.status(401).json({
+          error: 'Inscrições presenciais exigem sessão autenticada de atendente autorizado da Prefeitura.',
+        });
+      }
+      verifiedAttendantName = operatorSession.name || operatorSession.username;
+      verifiedAttendantId = operatorSession.sub;
     }
 
     // 1. Validações de entrada obrigatórias
@@ -211,14 +213,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    // 3. Inicializar AsaasClient com tratamento de rate-limit (429), conciliação e backoff
+    // 3. Inicializar AsaasClient sem fallback silencioso para mock quando em produção
     const asaasApiKey = normalizeKey(process.env.ASAAS_API_KEY || '');
     const asaasEnvRaw = normalizeKey(process.env.ASAAS_ENVIRONMENT || '').toLowerCase();
-    const isProd = asaasEnvRaw === 'production' || asaasEnvRaw === 'prod';
-    const isSandboxKey = asaasApiKey && !asaasApiKey.startsWith('$aact_prod_');
-    const asaasEnv = isProd 
-      ? 'production' 
-      : (isSandboxKey ? 'sandbox' : 'mock');
+    const isProd =
+      asaasEnvRaw === 'production' ||
+      asaasEnvRaw === 'prod' ||
+      asaasApiKey.startsWith('$aact_prod_');
+    const isSandboxKey = Boolean(asaasApiKey) && !isProd;
+    const asaasEnv = isProd ? 'production' : (isSandboxKey ? 'sandbox' : 'mock');
+
+    if (process.env.VERCEL_ENV === 'production' && !asaasApiKey) {
+      return res.status(503).json({
+        error: 'Gateway de pagamento temporariamente indisponível. Chave Asaas não configurada em produção.',
+      });
+    }
 
     const asaasClient = new AsaasClient({
       apiKey: isProd || isSandboxKey ? asaasApiKey : '',
@@ -429,14 +438,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       province: neighborhood,
     });
 
-    // 5.2 Conciliar / obter cobrança Asaas ou efetuar cobrança direta no cartão
-    const isDirectCreditCard = paymentMethod === 'CREDIT_CARD' && !!creditCard;
-    const clientIp = ((req.headers['x-forwarded-for'] as string) || '').split(',')[0]?.trim() || req.socket?.remoteAddress || '127.0.0.1';
-
-    const cardHolderCpf = (creditCard?.holderCpf || cleanCpf).replace(/\D/g, '');
-    const cardHolderPhone = (creditCard?.holderPhone || phone).replace(/\D/g, '');
-    const cardHolderPostalCode = (creditCard?.postalCode || cep || '59235000').replace(/\D/g, '');
-
+    // 5.2 Conciliar / obter cobrança segura no Asaas (Pix ou Link Seguro Asaas para Cartão)
     const payment = await asaasClient.getOrCreatePayment({
       customerId: customer.id,
       billingType: paymentMethod,
@@ -444,23 +446,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       protocol: reservationResult.protocol,
       description: `5ª Corrida de Emancipação de Lajes Pintadas/RN${currentBatch ? ` - ${currentBatch.name}` : ''} - Atleta: ${fullName} (Camisa: ${shirtSize})${isPcdRegistration ? ' [PCD/Inclusão - Meia-Inscrição]' : ''}`,
       remoteIp: clientIp,
-      creditCard: isDirectCreditCard ? {
-        holderName: creditCard.holderName.trim().toUpperCase(),
-        number: creditCard.number.replace(/\D/g, ''),
-        expiryMonth: creditCard.expiryMonth.toString().padStart(2, '0'),
-        expiryYear: creditCard.expiryYear.toString().length === 2 ? `20${creditCard.expiryYear}` : creditCard.expiryYear.toString(),
-        ccv: creditCard.ccv.toString().trim(),
-      } : undefined,
-      creditCardHolderInfo: isDirectCreditCard ? {
-        name: creditCard.holderName.trim().toUpperCase(),
-        email: email,
-        cpfCnpj: cardHolderCpf,
-        postalCode: cardHolderPostalCode,
-        addressNumber: creditCard.addressNumber || number || 'S/N',
-        addressComplement: creditCard.complement || complement,
-        phone: cardHolderPhone,
-        mobilePhone: cardHolderPhone,
-      } : undefined,
     });
 
     let pixQr = null;
@@ -481,8 +466,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const isPaymentConfirmed = ['CONFIRMED', 'RECEIVED'].includes(payment.status);
-    const cardBrand = payment.creditCard?.creditCardBrand || (isDirectCreditCard ? 'CARTÃO DE CRÉDITO' : null);
-    const cardLastDigits = payment.creditCard?.creditCardNumber || (creditCard?.number ? creditCard.number.replace(/\D/g, '').slice(-4) : null);
+    const cardBrand = payment.creditCard?.creditCardBrand || null;
+    const cardLastDigits = payment.creditCard?.creditCardNumber || null;
 
     // Atualizar registro com dados Asaas, status de pagamento e atendimento
     reservationResult.asaas_payment_id = payment.id;
@@ -499,8 +484,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     reservationResult.document_verification_status = documentVerificationStatus || (originType === 'CASA' ? 'APROVADO' : 'PENDENTE');
     reservationResult.document_type_presented = documentTypePresented || null;
-    reservationResult.document_checked_by = attendantName || null;
-    reservationResult.attendant_name = attendantName || null;
+    reservationResult.document_checked_by = verifiedAttendantName || null;
+    reservationResult.attendant_name = verifiedAttendantName || null;
 
     // Persistir dados no Supabase para consulta e conciliação
     if (supabase && reservationResult.registration_id) {
@@ -590,10 +575,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             document_verification_status: documentVerificationStatus || (originType === 'CASA' ? 'APROVADO' : 'PENDENTE'),
             document_type_presented: documentTypePresented || null,
             document_verification_notes: documentVerificationNotes || null,
-            document_checked_by: attendantName || null,
+            document_checked_by: verifiedAttendantName || null,
             document_checked_at: nowIso,
-            attendant_name: attendantName || null,
-            attendant_id: attendantId || null,
+            attendant_name: verifiedAttendantName || null,
+            attendant_id: verifiedAttendantId || null,
           };
           if (currentBatch) {
             extendedPayload.batch_id = currentBatch.id;
@@ -621,10 +606,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       memReg.documentVerificationStatus = (documentVerificationStatus as any) || (originType === 'CASA' ? 'APROVADO' : 'PENDENTE');
       memReg.documentTypePresented = documentTypePresented;
       memReg.documentVerificationNotes = documentVerificationNotes;
-      memReg.documentCheckedBy = attendantName;
+      memReg.documentCheckedBy = verifiedAttendantName;
       memReg.documentCheckedAt = new Date().toISOString();
-      memReg.attendantName = attendantName;
-      memReg.attendantId = attendantId;
+      memReg.attendantName = verifiedAttendantName;
+      memReg.attendantId = verifiedAttendantId;
       if (isPaymentConfirmed) {
         memReg.status = 'CONFIRMED';
         memReg.financialStatus = 'CONFIRMED';

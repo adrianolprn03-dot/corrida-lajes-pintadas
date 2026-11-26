@@ -133,13 +133,11 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     termsAccepted: boolean;
     privacyAccepted: boolean;
     paymentMethod?: PaymentMethod;
-    creditCard?: any;
   }) => {
     return onSubmitRegistration({
       ...step1Data,
       ...step2Data,
       paymentMethod: params.paymentMethod || step2Data.paymentMethod,
-      creditCard: params.creditCard,
       termsAccepted: params.termsAccepted,
       privacyAccepted: params.privacyAccepted,
       termsVersion: settings.termsVersion,
@@ -276,7 +274,6 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
               onOpenTerms={onOpenTerms}
               onOpenPrivacy={onOpenPrivacy}
               onFinish={onClose}
-              onChangePaymentMethod={(method) => setStep2Data((prev) => ({ ...prev, paymentMethod: method }))}
             />
           )}
         </div>

@@ -366,7 +366,7 @@ CREATE OR REPLACE FUNCTION create_registration_reservation(
     p_privacy_version TEXT,
     p_ip_address TEXT DEFAULT NULL,
     p_user_agent TEXT DEFAULT NULL
-) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER AS $$
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
     v_settings event_settings%ROWTYPE;
     v_shirt shirt_inventory%ROWTYPE;
@@ -612,7 +612,7 @@ $$;
 CREATE OR REPLACE FUNCTION get_athlete_registration(
     p_protocol TEXT,
     p_access_code TEXT
-) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER AS $$
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
     v_hash TEXT;
     v_result JSONB;
@@ -683,7 +683,7 @@ CREATE OR REPLACE FUNCTION process_asaas_webhook_event(
     p_value_cents INTEGER,
     p_net_value_cents INTEGER,
     p_payload JSONB
-) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER AS $$
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
     v_reg registrations%ROWTYPE;
     v_shirt shirt_inventory%ROWTYPE;
@@ -826,7 +826,7 @@ $$;
 -- ROTINA DE EXPIRAÇÃO DE RESERVAS PENDENTES (EXECUTADA PERIODICAMENTE)
 -- ==============================================================================
 CREATE OR REPLACE FUNCTION expire_stale_reservations()
-RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER AS $$
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
     r RECORD;
     v_count INTEGER := 0;
@@ -866,7 +866,7 @@ CREATE OR REPLACE FUNCTION deliver_athlete_kit(
     p_registration_id UUID,
     p_delivered_by TEXT,
     p_notes TEXT DEFAULT NULL
-) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER AS $$
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
     v_reg registrations%ROWTYPE;
 BEGIN
@@ -935,5 +935,28 @@ ALTER TABLE registrations
     ADD COLUMN IF NOT EXISTS batch_name TEXT DEFAULT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_registrations_batch_id ON registrations(batch_id);
+
+-- ==============================================================================
+-- HARDENING RPC & RLS: Impedir execução direta de RPCs SECURITY DEFINER via anon/public
+-- Todas as escritas/leituras privilegiadas ocorrem exclusivamente pelo backend (service_role)
+-- ==============================================================================
+REVOKE ALL ON FUNCTION create_registration_reservation(
+    TEXT, VARCHAR, DATE, TEXT, VARCHAR, TEXT, VARCHAR, TEXT, origin_type_enum, athlete_gender_enum, casa_proof_enum, TEXT, payment_method_enum, TEXT, TEXT, TEXT, TEXT
+) FROM PUBLIC, anon, authenticated;
+
+REVOKE ALL ON FUNCTION get_athlete_registration(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION process_asaas_webhook_event(TEXT, TEXT, TEXT, INTEGER, INTEGER, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION expire_stale_reservations() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION deliver_athlete_kit(UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION create_registration_reservation(
+    TEXT, VARCHAR, DATE, TEXT, VARCHAR, TEXT, VARCHAR, TEXT, origin_type_enum, athlete_gender_enum, casa_proof_enum, TEXT, payment_method_enum, TEXT, TEXT, TEXT, TEXT
+) TO service_role;
+
+GRANT EXECUTE ON FUNCTION get_athlete_registration(TEXT, TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION process_asaas_webhook_event(TEXT, TEXT, TEXT, INTEGER, INTEGER, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION expire_stale_reservations() TO service_role;
+GRANT EXECUTE ON FUNCTION deliver_athlete_kit(UUID, TEXT, TEXT) TO service_role;
+
 
 

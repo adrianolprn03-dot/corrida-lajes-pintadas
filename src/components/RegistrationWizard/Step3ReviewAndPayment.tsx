@@ -15,7 +15,6 @@ import {
   Printer,
   Shield,
   HelpCircle,
-  Wifi,
   RefreshCw,
   Mail,
 } from 'lucide-react';
@@ -24,19 +23,9 @@ import { storageService } from '../../services/storage';
 import { generateKitQrDataUrl } from '../../lib/kitQr';
 import { Step1Data } from './Step1AthleteData';
 import { Step2Data } from './Step2CategoryAndShirt';
-import { EventSettings, Registration, Category, PaymentMethod, CreditCardData } from '../../types';
+import { EventSettings, Registration, Category, PaymentMethod } from '../../types';
 import { calculatePricing, formatCentsToBRL, getActiveBatchLabel, getActiveBasePriceCents } from '../../lib/pricing';
-import { formatDateBR, formatDateTimeBR, formatCPF, maskPhone } from '../../lib/masks';
-import {
-  detectCardBrand,
-  maskCardNumber,
-  maskExpiry,
-  maskCVV,
-  validateCardNumber,
-  validateExpiry,
-  CardBrand,
-} from '../../lib/creditCard';
-import { isValidCPF } from '../../lib/cpf';
+import { formatDateBR, formatDateTimeBR, formatCPF } from '../../lib/masks';
 
 interface Step3ReviewAndPaymentProps {
   step1: Step1Data;
@@ -47,7 +36,6 @@ interface Step3ReviewAndPaymentProps {
     termsAccepted: boolean;
     privacyAccepted: boolean;
     paymentMethod: PaymentMethod;
-    creditCard?: CreditCardData;
   }) => Promise<{
     registration: Registration;
     accessCode: string;
@@ -55,7 +43,19 @@ interface Step3ReviewAndPaymentProps {
   onOpenTerms: () => void;
   onOpenPrivacy: () => void;
   onFinish: () => void;
-  onChangePaymentMethod?: (method: PaymentMethod) => void;
+}
+
+/** Garante redirecionamento apenas para URLs HTTPS oficiais do checkout Asaas. */
+function getSafeAsaasCheckoutUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol === 'https:' && (host === 'asaas.com' || host.endsWith('.asaas.com'))) {
+      return parsed.toString();
+    }
+  } catch {}
+  return null;
 }
 
 export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
@@ -67,29 +67,16 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
   onOpenTerms,
   onOpenPrivacy,
   onFinish,
-  onChangePaymentMethod,
 }) => {
-  // Forma de pagamento selecionada (permite alternar ou manter a do Step 2)
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(step2.paymentMethod || 'CREDIT_CARD');
+  // Mantém Step 2 como fonte única da forma de pagamento selecionada
+  const paymentMethod: PaymentMethod = step2.paymentMethod || 'PIX';
 
   // Termos obrigatórios
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRedirectingToAsaas, setIsRedirectingToAsaas] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Campos do Cartão de Crédito
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardHolderName, setCardHolderName] = useState(step1.fullName.toUpperCase());
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCVV, setCardCVV] = useState('');
-  const [isSameHolder, setIsSameHolder] = useState(true);
-  const [holderCpf, setHolderCpf] = useState(step1.cpf);
-  const [holderPhone, setHolderPhone] = useState(step1.phone);
-  const [postalCode, setPostalCode] = useState(step1.cep || '59235-000');
-  const [addressNumber, setAddressNumber] = useState(step1.number || 'S/N');
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [activeCardField, setActiveCardField] = useState<'number' | 'name' | 'expiry' | 'cvv' | null>(null);
 
   // Estado do sucesso
   const [successResult, setSuccessResult] = useState<{
@@ -102,6 +89,15 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
   const [pixCheckMessage, setPixCheckMessage] = useState<string | null>(null);
   const [kitQrDataUrl, setKitQrDataUrl] = useState<string | null>(null);
   const stepRootRef = React.useRef<HTMLElement | null>(null);
+  const redirectTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const scrollStepToTop = useCallback(() => {
     let el: HTMLElement | null = stepRootRef.current?.parentElement || null;
@@ -182,14 +178,14 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
     }
   }, [successResult]);
 
-  // Monitoramento automático em tempo real do pagamento Pix a cada 3 segundos
+  // Monitoramento automático em tempo real do pagamento a cada 3 segundos
   useEffect(() => {
-    if (!successResult || successResult.registration.status === 'CONFIRMED') return;
+    if (!successResult || successResult.registration.status === 'CONFIRMED' || isRedirectingToAsaas) return;
     const interval = setInterval(() => {
       checkPixPaymentNow(false);
     }, 3000);
     return () => clearInterval(interval);
-  }, [successResult, checkPixPaymentNow]);
+  }, [successResult, isRedirectingToAsaas, checkPixPaymentNow]);
 
   // Calcular Categoria Oficial
   const computedCategory: Category =
@@ -226,120 +222,48 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
     creditPercentFee: settings.asaasCreditPercentFee,
   }, { isPcd, batchName: getActiveBatchLabel(settings) });
 
-  const cardBrand = detectCardBrand(cardNumber);
-
-  // Atualizar forma de pagamento
-  const handlePaymentMethodChange = (method: PaymentMethod) => {
-    setPaymentMethod(method);
-    setError(null);
-    setFieldErrors({});
-    if (onChangePaymentMethod) {
-      onChangePaymentMethod(method);
-    }
-  };
-
-  // Formatação do número do cartão
-  const handleCardNumberChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const formatted = maskCardNumber(e.target.value);
-    setCardNumber(formatted);
-    if (fieldErrors.cardNumber) {
-      setFieldErrors((prev) => ({ ...prev, cardNumber: '' }));
-    }
-  };
-
-  // Formatação da validade
-  const handleCardExpiryChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const formatted = maskExpiry(e.target.value);
-    setCardExpiry(formatted);
-    if (fieldErrors.cardExpiry) {
-      setFieldErrors((prev) => ({ ...prev, cardExpiry: '' }));
-    }
-  };
-
-  // Formatação do CVV
-  const handleCardCVVChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const formatted = maskCVV(e.target.value, cardBrand);
-    setCardCVV(formatted);
-    if (fieldErrors.cardCVV) {
-      setFieldErrors((prev) => ({ ...prev, cardCVV: '' }));
-    }
-  };
-
-  // Submissão do formulário
+  // Submissão do formulário (Pix ou redirecionamento direto ao Checkout Seguro Asaas para Cartão)
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const errors: Record<string, string> = {};
 
     if (!termsAccepted || !privacyAccepted) {
       setError('É obrigatório aceitar o regulamento oficial e a política de privacidade para concluir.');
       return;
     }
 
-    // Se for Cartão de Crédito, validar campos
-    if (paymentMethod === 'CREDIT_CARD') {
-      const cleanNum = cardNumber.replace(/\D/g, '');
-      if (cleanNum.length < 13 || cleanNum.length > 19) {
-        errors.cardNumber = 'Informe um número de cartão válido com 16 dígitos.';
-      } else if (!validateCardNumber(cleanNum)) {
-        errors.cardNumber = 'Número de cartão inválido. Verifique os dígitos.';
-      }
-
-      if (!cardHolderName.trim() || cardHolderName.trim().length < 3) {
-        errors.cardHolderName = 'Informe o nome impresso no cartão completo.';
-      }
-
-      const expiryParts = cardExpiry.split('/');
-      if (expiryParts.length !== 2 || !validateExpiry(expiryParts[0], expiryParts[1])) {
-        errors.cardExpiry = 'Validade inválida ou expirada (MM/AA).';
-      }
-
-      if (!cardCVV || cardCVV.length < 3) {
-        errors.cardCVV = 'CVV deve ter pelo menos 3 dígitos.';
-      }
-
-      const cleanHolderCpf = (isSameHolder ? step1.cpf : holderCpf).replace(/\D/g, '');
-      if (!isValidCPF(cleanHolderCpf)) {
-        errors.holderCpf = 'CPF do titular inválido.';
-      }
-
-      if (Object.keys(errors).length > 0) {
-        setFieldErrors(errors);
-        setError('Por favor, corrija os dados do cartão destacados abaixo para prosseguir.');
-        return;
-      }
-    }
-
     setIsSubmitting(true);
     setError(null);
 
     try {
-      const expiryParts = cardExpiry.split('/');
-      const creditCardPayload: CreditCardData | undefined =
-        paymentMethod === 'CREDIT_CARD'
-          ? {
-              holderName: cardHolderName.trim().toUpperCase(),
-              number: cardNumber.replace(/\D/g, ''),
-              expiryMonth: expiryParts[0].padStart(2, '0'),
-              expiryYear: expiryParts[1].length === 2 ? `20${expiryParts[1]}` : expiryParts[1],
-              ccv: cardCVV.trim(),
-              holderCpf: (isSameHolder ? step1.cpf : holderCpf).replace(/\D/g, ''),
-              holderPhone: (isSameHolder ? step1.phone : holderPhone).replace(/\D/g, ''),
-              postalCode: (isSameHolder ? (step1.cep || postalCode) : postalCode).replace(/\D/g, '') || '59235000',
-              addressNumber: isSameHolder ? (step1.number || addressNumber || 'S/N') : (addressNumber || 'S/N'),
-            }
-          : undefined;
-
       const res = await onSubmit({
         termsAccepted,
         privacyAccepted,
         paymentMethod,
-        creditCard: creditCardPayload,
       });
+
+      const checkoutUrl =
+        paymentMethod === 'CREDIT_CARD'
+          ? getSafeAsaasCheckoutUrl(res.registration.asaasInvoiceUrl)
+          : null;
+
+      if (paymentMethod === 'CREDIT_CARD' && res.registration.status !== 'CONFIRMED' && checkoutUrl) {
+        setIsRedirectingToAsaas(true);
+        setSuccessResult(res);
+        if (redirectTimerRef.current) {
+          clearTimeout(redirectTimerRef.current);
+        }
+        redirectTimerRef.current = setTimeout(() => {
+          setIsRedirectingToAsaas(false);
+        }, 5000);
+        // Redirecionamento na mesma aba evita bloqueio de pop-up em navegadores móveis
+        window.location.assign(checkoutUrl);
+        return;
+      }
 
       setSuccessResult(res);
 
-      // Disparar confetes apenas se já estiver confirmado (Cartão aprovado na hora)
+      // Disparar confetes apenas se já estiver confirmado
       if (res.registration.status === 'CONFIRMED') {
         try {
           confetti({
@@ -354,7 +278,7 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
       }
     } catch (err: any) {
       setError(
-        err.message || 'Erro ao processar cobrança no cartão. Verifique os dados digitados ou tente outro meio.'
+        err.message || 'Erro ao iniciar pagamento. Verifique seus dados ou tente novamente em instantes.'
       );
     } finally {
       setIsSubmitting(false);
@@ -362,13 +286,13 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
   };
 
   // ============================================================================
-  // TELA DE SUCESSO DEFINITIVO (PAGAMENTO APROVADO - SEM NENHUMA RESERVA PENDENTE)
+  // TELA DE REDIRECIONAMENTO / CONFIRMAÇÃO / PIX
   // ============================================================================
   if (successResult) {
     const reg = successResult.registration;
-    const isCreditCardApproved = reg.status === 'CONFIRMED';
-    const cardLastDigits =
-      reg.creditCardLastDigits || (cardNumber ? cardNumber.replace(/\D/g, '').slice(-4) : '••••');
+    const isConfirmed = reg.status === 'CONFIRMED';
+    const isCardReservation = !isConfirmed && reg.paymentMethod === 'CREDIT_CARD';
+    const safeInvoiceUrl = getSafeAsaasCheckoutUrl(reg.asaasInvoiceUrl);
 
     return (
       <div
@@ -380,13 +304,15 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
         {/* Ícone e Header de Confirmação */}
         <div
           className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto shadow-md ring-8 ${
-            isCreditCardApproved
+            isConfirmed
               ? 'bg-emerald-100 text-emerald-600 ring-emerald-50'
               : 'bg-orange-100 text-orange-600 ring-orange-50'
           }`}
         >
-          {isCreditCardApproved ? (
+          {isConfirmed ? (
             <CheckCircle2 size={44} className="stroke-[2.5]" />
+          ) : isCardReservation ? (
+            <CreditCard size={44} className="stroke-[2.2]" />
           ) : (
             <QrCode size={44} className="stroke-[2.2]" />
           )}
@@ -395,28 +321,48 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
         <div>
           <span
             className={`inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-black uppercase tracking-wider border ${
-              isCreditCardApproved
+              isConfirmed
                 ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                 : 'bg-amber-100 text-amber-900 border-amber-300'
             }`}
           >
             <Check size={14} className="stroke-[3]" />
-            {isCreditCardApproved
+            {isConfirmed
               ? 'Pagamento Confirmado • Inscrição Homologada'
+              : isCardReservation && isRedirectingToAsaas
+              ? 'Pré-Reserva Criada • Abrindo Checkout Asaas'
+              : isCardReservation
+              ? 'Reserva Registrada • Aguardando Pagamento no Cartão'
               : 'Reserva Registrada • Aguardando Pagamento Pix'}
           </span>
           <h3 className="font-display font-black text-2xl sm:text-3xl text-slate-900 uppercase mt-2">
-            {isCreditCardApproved
+            {isConfirmed
               ? 'Inscrição Confirmada com Sucesso!'
+              : isCardReservation && isRedirectingToAsaas
+              ? 'Direcionando ao Checkout Seguro Asaas...'
+              : isCardReservation
+              ? 'Conclua o Pagamento no Ambiente Seguro!'
               : 'Falta Só Pagar o Pix para Confirmar!'}
           </h3>
           <p className="text-slate-600 text-xs sm:text-sm mt-1.5 max-w-lg mx-auto leading-relaxed">
             Olá, <strong>{step1.fullName}</strong>!{' '}
-            {isCreditCardApproved ? (
+            {isConfirmed ? (
               <>
                 Seu pagamento de <strong>{formatCentsToBRL(reg.totalAmountCents)}</strong> foi{' '}
                 <strong className="text-emerald-700">confirmado com sucesso</strong>.
                 Sua vaga oficial e a camisa tamanho <strong>{reg.shirtSize}</strong> estão 100% garantidas.
+              </>
+            ) : isCardReservation && isRedirectingToAsaas ? (
+              <>
+                Sua vaga e camisa tamanho <strong>{reg.shirtSize}</strong> estão pré-reservadas por{' '}
+                <strong>30 minutos</strong>. Estamos abrindo o{' '}
+                <strong>checkout oficial criptografado da Asaas</strong> para você finalizar o pagamento no cartão com total segurança.
+              </>
+            ) : isCardReservation ? (
+              <>
+                Sua vaga e camisa tamanho <strong>{reg.shirtSize}</strong> estão pré-reservadas por{' '}
+                <strong>30 minutos</strong>. Se o checkout não abriu automaticamente, clique no botão abaixo para pagar com seu cartão no{' '}
+                <strong>ambiente oficial criptografado da Asaas</strong>.
               </>
             ) : (
               <>
@@ -462,14 +408,14 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
             </div>
           </div>
 
-          {/* Comprovante de Pagamento Confirmado (Cartão ou Pix Compensado) */}
-          {isCreditCardApproved ? (
+          {/* Comprovante de Pagamento Confirmado ou Pagamento Pendente */}
+          {isConfirmed ? (
             <div className="p-4 rounded-xl bg-slate-800/80 border border-slate-700 space-y-2.5 text-xs text-slate-200">
               <div className="flex justify-between items-center text-slate-400 pb-1.5 border-b border-slate-700/60 font-semibold uppercase text-[11px]">
                 <span>Comprovante Oficial de Pagamento</span>
                 <span className="text-emerald-400 font-bold flex items-center gap-1">
                   <CheckCircle2 size={13} />
-                  Pagamento Quitadо
+                  Pagamento Quitado
                 </span>
               </div>
               <div className="flex justify-between">
@@ -480,11 +426,11 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
                     : 'Cartão de Crédito (1x à vista)'}
                 </span>
               </div>
-              {reg.paymentMethod === 'CREDIT_CARD' && (
+              {reg.paymentMethod === 'CREDIT_CARD' && reg.creditCardLastDigits && (
                 <div className="flex justify-between">
                   <span className="text-slate-400">Cartão Utilizado:</span>
                   <span className="font-mono font-bold text-white">
-                    {cardBrand.toUpperCase()} •••• {cardLastDigits}
+                    {(reg.creditCardBrand || 'CARTÃO').toUpperCase()} •••• {reg.creditCardLastDigits}
                   </span>
                 </div>
               )}
@@ -536,6 +482,78 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
                       <strong className="text-orange-400">Tamanho {reg.shirtSize}</strong> e o número de peito.
                     </p>
                   </div>
+                </div>
+              )}
+            </div>
+          ) : reg.paymentMethod === 'CREDIT_CARD' ? (
+            /* Fluxo Seguro Cartão de Crédito via Checkout Asaas */
+            <div className="p-4 rounded-xl bg-slate-800/80 border border-slate-700 space-y-4">
+              <div className="flex items-center justify-between text-xs text-slate-300 border-b border-slate-700/60 pb-2">
+                <span className="font-bold uppercase tracking-wider text-orange-400 flex items-center gap-1.5">
+                  <CreditCard size={15} />
+                  Cartão de Crédito • Ambiente Oficial Asaas
+                </span>
+                <span className="text-white font-black text-sm">
+                  {formatCentsToBRL(reg.totalAmountCents)}
+                </span>
+              </div>
+
+              {isRedirectingToAsaas ? (
+                <div className="flex items-center justify-center gap-2.5 px-3 py-3 rounded-lg bg-sky-950/70 border border-sky-700/50 text-xs text-sky-100 font-semibold">
+                  <div className="w-4 h-4 border-2 border-sky-300 border-t-transparent rounded-full animate-spin shrink-0" />
+                  <span>Redirecionando automaticamente para o Checkout Seguro Asaas...</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-950/60 border border-emerald-700/50 text-[11px] text-emerald-200">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
+                  <span>
+                    <strong>Sincronização automática ativa:</strong> assim que o pagamento for aprovado na Asaas, você receberá a confirmação oficial por e-mail e esta tela também atualizará automaticamente.
+                  </span>
+                </div>
+              )}
+
+              {safeInvoiceUrl ? (
+                <a
+                  href={safeInvoiceUrl}
+                  target={isRedirectingToAsaas ? undefined : '_blank'}
+                  rel={isRedirectingToAsaas ? undefined : 'noopener noreferrer'}
+                  className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 text-white font-black text-xs sm:text-sm uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-orange-600/30 transition-all"
+                >
+                  <Lock size={16} />
+                  <span>
+                    {isRedirectingToAsaas
+                      ? 'Se não abrir em segundos, clique aqui para pagar'
+                      : 'Pagar com Cartão no Checkout Seguro Asaas'}
+                  </span>
+                  <ExternalLink size={15} />
+                </a>
+              ) : (
+                <div className="p-3 rounded-lg bg-amber-950/70 border border-amber-700/60 text-xs text-amber-200 leading-relaxed">
+                  Não foi possível gerar o redirecionamento automático agora. Guarde seu Protocolo e Código de Acesso acima e retome o pagamento pela Área do Atleta ou entre em contato com a organização.
+                </div>
+              )}
+
+              {!isRedirectingToAsaas && (
+                <div className="pt-1 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => checkPixPaymentNow(true)}
+                    disabled={isCheckingPix}
+                    className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw size={14} className={isCheckingPix ? 'animate-spin' : ''} />
+                    <span>
+                      {isCheckingPix
+                        ? 'Verificando pagamento no banco...'
+                        : 'Já Concluí o Pagamento — Verificar Agora'}
+                    </span>
+                  </button>
+
+                  {pixCheckMessage && (
+                    <p className="text-[11px] text-amber-300 text-center font-medium">
+                      {pixCheckMessage}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -629,9 +647,9 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
                     </p>
                   )}
 
-                  {reg.asaasInvoiceUrl && (
+                  {safeInvoiceUrl && (
                     <a
-                      href={reg.asaasInvoiceUrl}
+                      href={safeInvoiceUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="w-full py-2 px-4 rounded-lg bg-slate-700/80 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 transition-colors"
@@ -654,30 +672,32 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
         </div>
 
         {/* Botões de Ação */}
-        <div className="space-y-2.5 pt-2">
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="w-full py-3.5 px-6 rounded-xl font-bold text-sm text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            <Printer size={16} />
-            <span>Imprimir Comprovante de Inscrição</span>
-          </button>
+        {!isRedirectingToAsaas && (
+          <div className="space-y-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="w-full py-3.5 px-6 rounded-xl font-bold text-sm text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Printer size={16} />
+              <span>Imprimir Comprovante de Inscrição</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onFinish}
-            className="w-full py-3.5 px-6 rounded-xl font-extrabold text-sm text-white bg-orange-600 hover:bg-orange-700 shadow-md shadow-orange-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
-          >
-            <span>Concluir e Voltar ao Início</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={onFinish}
+              className="w-full py-3.5 px-6 rounded-xl font-extrabold text-sm text-white bg-orange-600 hover:bg-orange-700 shadow-md shadow-orange-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
+            >
+              <span>Concluir e Voltar ao Início</span>
+            </button>
+          </div>
+        )}
       </div>
     );
   }
 
   // ============================================================================
-  // TELA DE REVISÃO E COBRANÇA AUTOMÁTICA NO CARTÃO
+  // TELA DE REVISÃO FINAL E ACEITE DOS TERMOS
   // ============================================================================
   return (
     <form
@@ -732,6 +752,34 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
           </span>
         </div>
 
+        {/* Forma de Pagamento Escolhida (Etapa 2) */}
+        <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2 text-xs">
+          <div>
+            <span className="text-[10px] text-slate-400 block font-medium uppercase">Forma de Pagamento:</span>
+            <span className="font-bold text-slate-900 inline-flex items-center gap-1.5 mt-0.5">
+              {paymentMethod === 'CREDIT_CARD' ? (
+                <>
+                  <CreditCard size={14} className="text-sky-600 shrink-0" />
+                  <span>Cartão de Crédito • Checkout Seguro Asaas (1x)</span>
+                </>
+              ) : (
+                <>
+                  <QrCode size={14} className="text-emerald-600 shrink-0" />
+                  <span>Pix Instantâneo • QR Code Dinâmico</span>
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onBack}
+            disabled={isSubmitting}
+            className="text-[11px] font-bold text-orange-600 hover:text-orange-700 underline shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            Alterar
+          </button>
+        </div>
+
         {/* Informações Específicas de Inclusão PCD e Atleta-Guia */}
         {step2.originType === 'PCD' && (
           <div className="pt-2.5 border-t border-slate-200/80 space-y-2 text-xs">
@@ -759,347 +807,41 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
         )}
       </div>
 
-      {/* Seletor de Forma de Pagamento */}
-      <div>
-        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-          Selecione a Forma de Pagamento <span className="text-red-500">*</span>
-        </label>
-        <div className="grid grid-cols-2 gap-3">
-          {/* Opção Cartão de Crédito */}
-          <button
-            type="button"
-            onClick={() => handlePaymentMethodChange('CREDIT_CARD')}
-            className={`p-3.5 rounded-xl border-2 text-left transition-all flex items-center gap-3 cursor-pointer ${
-              paymentMethod === 'CREDIT_CARD'
-                ? 'border-orange-500 bg-orange-50/60 shadow-sm ring-2 ring-orange-200'
-                : 'border-slate-200 bg-white hover:border-slate-300'
-            }`}
-          >
-            <div
-              className={`p-2 rounded-lg shrink-0 ${
-                paymentMethod === 'CREDIT_CARD' ? 'bg-orange-600 text-white' : 'bg-slate-100 text-slate-600'
-              }`}
-            >
-              <CreditCard size={20} />
-            </div>
-            <div>
-              <div className="font-display font-bold text-slate-900 text-xs sm:text-sm flex items-center gap-1.5">
-                <span>Cartão de Crédito</span>
-              </div>
-              <span className="text-[10px] font-bold text-orange-600 bg-orange-100/80 px-1.5 py-0.5 rounded">
-                Cobrança Automática 1x
-              </span>
-            </div>
-          </button>
-
-          {/* Opção Pix */}
-          <button
-            type="button"
-            onClick={() => handlePaymentMethodChange('PIX')}
-            className={`p-3.5 rounded-xl border-2 text-left transition-all flex items-center gap-3 cursor-pointer ${
-              paymentMethod === 'PIX'
-                ? 'border-emerald-500 bg-emerald-50/60 shadow-sm ring-2 ring-emerald-200'
-                : 'border-slate-200 bg-white hover:border-slate-300'
-            }`}
-          >
-            <div
-              className={`p-2 rounded-lg shrink-0 ${
-                paymentMethod === 'PIX' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'
-              }`}
-            >
-              <QrCode size={20} />
-            </div>
-            <div>
-              <div className="font-display font-bold text-slate-900 text-xs sm:text-sm">
-                <span>Pix Instantâneo</span>
-              </div>
-              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/80 px-1.5 py-0.5 rounded">
-                QR Code Dinâmico
-              </span>
-            </div>
-          </button>
-        </div>
-      </div>
-
       {/* =========================================================================
-          SEÇÃO 1: FORMULÁRIO DE CARTÃO DE CRÉDITO COM COBRANÇA AUTOMÁTICA
+          SEÇÃO 1: CHECKOUT SEGURO NO CARTÃO DE CRÉDITO VIA ASAAS
           ========================================================================= */}
       {paymentMethod === 'CREDIT_CARD' ? (
-        <div className="space-y-4 pt-1">
-          {/* Card Preview Visual Interativo */}
-          <div className="relative w-full max-w-sm mx-auto h-44 rounded-2xl p-5 text-white shadow-xl bg-gradient-to-tr from-slate-950 via-slate-900 to-orange-950 border border-slate-800 flex flex-col justify-between overflow-hidden">
-            {/* Efeito sutil de brilho no fundo */}
-            <div className="absolute -top-12 -right-12 w-36 h-36 bg-orange-600/20 rounded-full blur-2xl pointer-events-none"></div>
-            <div className="absolute -bottom-10 -left-10 w-32 h-32 bg-sky-600/20 rounded-full blur-2xl pointer-events-none"></div>
-
-            {/* Linha superior: Chip e Logo da Bandeira */}
-            <div className="flex items-center justify-between z-10">
-              <div className="flex items-center gap-3">
-                {/* Chip Dourado */}
-                <div className="w-10 h-7 rounded bg-gradient-to-br from-amber-200 via-amber-400 to-amber-500 shadow-inner border border-amber-300/60 flex items-center justify-center p-0.5">
-                  <div className="w-full h-full border border-amber-600/40 rounded-xs flex items-center justify-center">
-                    <div className="w-2 h-2 border-r border-amber-700/40"></div>
-                  </div>
-                </div>
-                {/* Ícone Contactless / Wifi */}
-                <Wifi size={16} className="text-slate-400 rotate-90" />
+        <div className="p-4 sm:p-5 rounded-2xl bg-sky-50/70 border-2 border-sky-200 text-left space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-9 h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0">
+                <CreditCard size={18} />
               </div>
-
-              {/* Bandeira do Cartão */}
-              <div className="text-right">
-                {cardBrand === 'visa' && (
-                  <span className="font-black italic text-lg tracking-wider text-sky-400 font-serif">VISA</span>
-                )}
-                {cardBrand === 'mastercard' && (
-                  <div className="flex -space-x-2 items-center">
-                    <span className="w-5 h-5 rounded-full bg-red-500 opacity-90 inline-block"></span>
-                    <span className="w-5 h-5 rounded-full bg-amber-400 opacity-90 inline-block"></span>
-                  </div>
-                )}
-                {cardBrand === 'elo' && (
-                  <span className="font-extrabold text-sm tracking-widest text-amber-300 bg-slate-900 px-2 py-0.5 rounded border border-amber-400/30">
-                    ELO
-                  </span>
-                )}
-                {cardBrand === 'hipercard' && (
-                  <span className="font-black text-xs text-red-400 bg-white px-1.5 py-0.5 rounded">HIPER</span>
-                )}
-                {cardBrand === 'amex' && (
-                  <span className="font-bold text-xs text-sky-300 bg-sky-950 px-2 py-0.5 rounded border border-sky-400">
-                    AMEX
-                  </span>
-                )}
-                {cardBrand === 'unknown' && (
-                  <span className="text-[10px] text-slate-400 uppercase tracking-widest font-semibold flex items-center gap-1">
-                    <CreditCard size={14} />
-                    Cartão
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Linha central: Número do Cartão */}
-            <div className="z-10 tracking-widest font-mono text-lg sm:text-xl font-bold text-slate-100 drop-shadow">
-              {cardNumber || '•••• •••• •••• ••••'}
-            </div>
-
-            {/* Linha inferior: Nome do Titular e Validade */}
-            <div className="flex items-center justify-between z-10 text-[10px] sm:text-xs">
-              <div className="max-w-[70%]">
-                <span className="text-[9px] text-slate-400 block uppercase font-semibold">Titular do Cartão</span>
-                <span className="font-bold uppercase tracking-wide truncate block text-slate-200">
-                  {cardHolderName || 'NOME NO CARTÃO'}
+              <div>
+                <span className="font-display font-bold text-slate-900 text-sm block">
+                  Checkout Seguro no Cartão de Crédito (Asaas)
+                </span>
+                <span className="text-[11px] font-semibold text-sky-700">
+                  Redirecionamento direto ao ambiente certificado • Padrão PCI-DSS
                 </span>
               </div>
-              <div className="text-right">
-                <span className="text-[9px] text-slate-400 block uppercase font-semibold">Validade</span>
-                <span className="font-mono font-bold text-slate-200">{cardExpiry || 'MM/AA'}</span>
-              </div>
             </div>
+            <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full border border-emerald-200">
+              <ShieldCheck size={12} />
+              100% Seguro
+            </span>
           </div>
 
-          {/* Formulário de Dados do Cartão */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-3.5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <span className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-                <Lock size={14} className="text-orange-600" />
-                Dados do Cartão de Crédito
-              </span>
-              <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                Cobrança Automática
-              </span>
-            </div>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Após marcar os aceites e clicar no botão abaixo, você será{' '}
+            <strong>direcionado automaticamente para o Checkout Seguro da Asaas</strong> para digitar os dados do seu cartão (1x à vista). Assim que o pagamento for aprovado, a confirmação oficial e o QR Code do kit chegam no seu e-mail.
+          </p>
 
-            {/* 1. Número do Cartão */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Número do Cartão <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  type="text"
-                  required
-                  inputMode="numeric"
-                  placeholder="0000 0000 0000 0000"
-                  maxLength={19}
-                  value={cardNumber}
-                  onChange={handleCardNumberChange}
-                  onFocus={() => setActiveCardField('number')}
-                  onBlur={() => setActiveCardField(null)}
-                  className={`w-full p-3 pl-10 pr-24 rounded-xl border text-sm font-mono tracking-wider transition-all focus:outline-none ${
-                    fieldErrors.cardNumber
-                      ? 'border-red-500 bg-red-50/30 focus:ring-2 focus:ring-red-200'
-                      : 'border-slate-300 focus:border-orange-500 focus:ring-2 focus:ring-orange-200'
-                  }`}
-                />
-                <CreditCard size={18} className="absolute left-3 top-3.5 text-slate-400" />
-                <div className="absolute right-3 top-3">
-                  {cardBrand !== 'unknown' ? (
-                    <span className="text-[11px] font-black uppercase text-slate-700 bg-slate-100 px-2 py-1 rounded border border-slate-200">
-                      {cardBrand}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-slate-400">16 dígitos</span>
-                  )}
-                </div>
-              </div>
-              {fieldErrors.cardNumber && (
-                <p className="text-xs text-red-600 mt-1 font-medium">{fieldErrors.cardNumber}</p>
-              )}
-            </div>
-
-            {/* 2. Nome Impresso no Cartão */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Nome Impresso no Cartão <span className="text-red-500">*</span>
-              </label>
-              <input
-                type="text"
-                required
-                placeholder="EX: JOAO DA SILVA"
-                value={cardHolderName}
-                onChange={(e) => {
-                  setCardHolderName(e.target.value.toUpperCase());
-                  if (fieldErrors.cardHolderName) {
-                    setFieldErrors((prev) => ({ ...prev, cardHolderName: '' }));
-                  }
-                }}
-                onFocus={() => setActiveCardField('name')}
-                onBlur={() => setActiveCardField(null)}
-                className={`w-full p-3 rounded-xl border text-sm uppercase transition-all focus:outline-none ${
-                  fieldErrors.cardHolderName
-                    ? 'border-red-500 bg-red-50/30 focus:ring-2 focus:ring-red-200'
-                    : 'border-slate-300 focus:border-orange-500 focus:ring-2 focus:ring-orange-200'
-                }`}
-              />
-              <span className="text-[11px] text-slate-400 mt-0.5 block">
-                Digite o nome exatamente como está impresso no cartão.
-              </span>
-              {fieldErrors.cardHolderName && (
-                <p className="text-xs text-red-600 mt-1 font-medium">{fieldErrors.cardHolderName}</p>
-              )}
-            </div>
-
-            {/* 3. Validade e CVV */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Validade (MM/AA) <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  inputMode="numeric"
-                  placeholder="MM/AA"
-                  maxLength={5}
-                  value={cardExpiry}
-                  onChange={handleCardExpiryChange}
-                  onFocus={() => setActiveCardField('expiry')}
-                  onBlur={() => setActiveCardField(null)}
-                  className={`w-full p-3 rounded-xl border text-sm font-mono transition-all focus:outline-none ${
-                    fieldErrors.cardExpiry
-                      ? 'border-red-500 bg-red-50/30 focus:ring-2 focus:ring-red-200'
-                      : 'border-slate-300 focus:border-orange-500 focus:ring-2 focus:ring-orange-200'
-                  }`}
-                />
-                {fieldErrors.cardExpiry && (
-                  <p className="text-xs text-red-600 mt-1 font-medium">{fieldErrors.cardExpiry}</p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Código CVV <span className="text-red-500">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    type="password"
-                    required
-                    inputMode="numeric"
-                    placeholder="123"
-                    maxLength={4}
-                    value={cardCVV}
-                    onChange={handleCardCVVChange}
-                    onFocus={() => setActiveCardField('cvv')}
-                    onBlur={() => setActiveCardField(null)}
-                    className={`w-full p-3 pl-9 rounded-xl border text-sm font-mono tracking-widest transition-all focus:outline-none ${
-                      fieldErrors.cardCVV
-                        ? 'border-red-500 bg-red-50/30 focus:ring-2 focus:ring-red-200'
-                        : 'border-slate-300 focus:border-orange-500 focus:ring-2 focus:ring-orange-200'
-                    }`}
-                  />
-                  <Lock size={16} className="absolute left-3 top-3.5 text-slate-400" />
-                </div>
-                {fieldErrors.cardCVV && (
-                  <p className="text-xs text-red-600 mt-1 font-medium">{fieldErrors.cardCVV}</p>
-                )}
-              </div>
-            </div>
-
-            {/* Checkbox: Titular do cartão */}
-            <div className="pt-1 border-t border-slate-100">
-              <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isSameHolder}
-                  onChange={(e) => {
-                    setIsSameHolder(e.target.checked);
-                    if (e.target.checked) {
-                      setHolderCpf(step1.cpf);
-                      setHolderPhone(step1.phone);
-                    }
-                  }}
-                  className="rounded text-orange-600 focus:ring-orange-500 h-4 w-4"
-                />
-                <span>
-                  O titular do cartão é o próprio atleta (<strong>{step1.fullName}</strong>)
-                </span>
-              </label>
-            </div>
-
-            {/* Campos adicionais se o titular for outra pessoa */}
-            {!isSameHolder && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    CPF do Titular do Cartão <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="000.000.000-00"
-                    value={holderCpf}
-                    onChange={(e) => setHolderCpf(e.target.value)}
-                    className="w-full p-2.5 rounded-lg border border-slate-300 text-xs font-mono bg-white"
-                  />
-                  {fieldErrors.holderCpf && (
-                    <p className="text-xs text-red-600 mt-0.5 font-medium">{fieldErrors.holderCpf}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    WhatsApp do Titular <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="(84) 90000-0000"
-                    value={holderPhone}
-                    onChange={(e) => setHolderPhone(maskPhone(e.target.value))}
-                    className="w-full p-2.5 rounded-lg border border-slate-300 text-xs bg-white"
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Selo de Segurança */}
-            <div className="flex items-center gap-2 text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-              <ShieldCheck size={18} className="text-emerald-600 shrink-0" />
-              <span>
-                Ambiente seguro 256-bit SSL com certificação bancária PCI-DSS. Cobrança imediata e segura via Asaas.
-              </span>
-            </div>
+          <div className="flex items-center gap-2 text-[11px] text-slate-600 bg-white/90 p-2.5 rounded-xl border border-sky-200">
+            <Lock size={15} className="text-sky-600 shrink-0" />
+            <span>
+              Nosso site <strong>não coleta nem armazena</strong> número do cartão ou CVV — todo o pagamento ocorre diretamente no ambiente criptografado da Asaas.
+            </span>
           </div>
         </div>
       ) : (
@@ -1223,7 +965,7 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
               <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
               <span>
                 {paymentMethod === 'CREDIT_CARD'
-                  ? 'Processando Cobrança no Cartão...'
+                  ? 'Redirecionando para Checkout Asaas...'
                   : 'Gerando Pagamento Pix...'}
               </span>
             </>
@@ -1232,9 +974,10 @@ export const Step3ReviewAndPayment: React.FC<Step3ReviewAndPaymentProps> = ({
               <Lock size={16} />
               <span>
                 {paymentMethod === 'CREDIT_CARD'
-                  ? `Pagar ${formatCentsToBRL(pricing.totalAmountCents)} no Cartão`
+                  ? `Ir para Checkout Seguro Asaas (${formatCentsToBRL(pricing.totalAmountCents)})`
                   : `Gerar Pix (${formatCentsToBRL(pricing.totalAmountCents)})`}
               </span>
+              {paymentMethod === 'CREDIT_CARD' && <ExternalLink size={15} />}
             </>
           )}
         </button>
