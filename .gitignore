@@ -30,6 +30,7 @@ dist_hostgator.zip
 
 # Vite build output
 dist
+dist-api
 dist-ssr
 
 # Temporary test/scratch files

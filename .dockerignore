@@ -1,0 +1,10 @@
+node_modules
+dist
+dist-api
+.git
+.vercel
+.env
+.env.*
+*.log
+*.zip
+tests/load_results.json

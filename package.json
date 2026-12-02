@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:api": "tsc -p tsconfig.api.json",
+    "build:all": "npm run build && npm run build:api",
+    "start": "node server.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

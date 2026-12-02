@@ -193,7 +193,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose }) => {
     }
   }, [isOpen, operator]);
 
-  // Sincronização Automática em Tempo Real (a cada 10s sem precisar de F5)
+  // Sincronização Automática em Tempo Real (a cada 60s sem precisar de F5)
   useEffect(() => {
     if (!isOpen || !operator || !autoRefreshEnabled) return;
 
@@ -202,7 +202,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose }) => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         loadData(true);
       }
-    }, 10000); // 10 segundos
+    }, 60000); // 60 segundos
 
     // Atualiza imediatamente quando o operador foca ou volta para a aba
     const handleVisibilityChange = () => {
