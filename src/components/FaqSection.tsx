@@ -79,8 +79,8 @@ export const FaqSection: React.FC<FaqSectionProps> = ({ settings }) => {
     {
       id: 'faq-8',
       category: 'categoria',
-      question: 'Quais são as categorias e premiações oficiais da prova (incluindo Master +55 e Kids)?',
-      answer: 'As categorias Visitante, Local e PCD (Masculino e Feminino) premiam: 1º Lugar R$ 300,00 + Troféu + Medalha, 2º Lugar R$ 200,00 + Troféu + Medalha e 3º Lugar R$ 100,00 + Troféu + Medalha. A Categoria Master (+55 anos, Masculino e Feminino) premia do 1º ao 3º Lugar com Troféu. A Categoria Kids (Masculino e Feminino) premia do 1º ao 3º Lugar com Medalha — atenção: a Categoria Kids não terá inscrições online, sendo realizadas presencialmente na hora da prova.',
+      question: 'Quais são as categorias e premiações oficiais da prova (incluindo faixas etárias 30–39, 40–49, Master +55 e Kids)?',
+      answer: 'As categorias Visitante, Local e PCD (Masculino e Feminino) premiam: 1º Lugar R$ 300,00 + Troféu + Medalha, 2º Lugar R$ 200,00 + Troféu + Medalha e 3º Lugar R$ 100,00 + Troféu + Medalha. As categorias por faixa etária de 30 a 39 anos, de 40 a 49 anos e Master (+55 anos), nos naipes Masculino e Feminino, premiam do 1º ao 3º Lugar com Troféu. A Categoria Kids (Masculino e Feminino) premia do 1º ao 3º Lugar com Medalha — atenção: a Categoria Kids não terá inscrições online, sendo realizadas presencialmente na hora da prova.',
     },
     {
       id: 'faq-contato',

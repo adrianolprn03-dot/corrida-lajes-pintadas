@@ -19,6 +19,8 @@ Este regulamento disciplina a inscrição, a participação, a classificação, 
 • Casa Lajespintadense (Masculino e Feminino): Naturais ou moradores atuais do município.
 • Visitante (Masculino e Feminino): Atletas sem enquadramento na categoria Casa.
 • PCD (Masculino e Feminino): Pessoas com deficiência, de qualquer município.
+• Faixa Etária 30 a 39 anos (Masculino e Feminino): Atletas com idade entre 30 e 39 anos.
+• Faixa Etária 40 a 49 anos (Masculino e Feminino): Atletas com idade entre 40 e 49 anos.
 • Master +55 (Masculino e Feminino): Atletas da faixa Master (+55).
 • Kids (Masculino e Feminino): Participantes da prova infantil (inscrição presencial na hora do evento).
 
@@ -62,7 +64,7 @@ Este regulamento disciplina a inscrição, a participação, a classificação, 
 • 1º Lugar: R$ 300,00 + Troféu + Medalha
 • 2º Lugar: R$ 200,00 + Troféu + Medalha
 • 3º Lugar: R$ 100,00 + Troféu + Medalha
-10.2 Na categoria Master (+55), o 1º, o 2º e o 3º lugar de cada naipe recebem Troféu. Na Corrida Kids, o 1º, o 2º e o 3º lugar de cada naipe recebem Medalha.
+10.2 Nas categorias por faixa etária de 30 a 39 anos, de 40 a 49 anos e Master (+55), o 1º, o 2º e o 3º lugar de cada naipe (Masculino e Feminino) recebem Troféu. Na Corrida Kids, o 1º, o 2º e o 3º lugar de cada naipe recebem Medalha.
 10.3 A medalha de conclusão da prova de 5 km é assegurada a todos que completarem o percurso.`;
 
 interface RegulationModalProps {

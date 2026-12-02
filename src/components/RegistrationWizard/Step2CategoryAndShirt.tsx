@@ -297,10 +297,10 @@ export const Step2CategoryAndShirt: React.FC<Step2CategoryAndShirtProps> = ({
           </button>
         </div>
 
-        {/* Informativo Categorias Master (+55) e Kids */}
+        {/* Informativo Categorias por Faixa Etária e Kids */}
         <div className="mt-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <strong className="text-slate-800">Categoria Master (+55):</strong> Atletas com 55 anos ou mais concorrem automaticamente ao pódio Master (1º ao 3º Lugar: Troféu — Masc. e Fem.).
+            <strong className="text-slate-800">Faixas Etárias (30–39, 40–49 e Master +55):</strong> Classificação automática pela data de nascimento com pódio próprio (1º ao 3º Lugar: Troféu — Masc. e Fem.).
           </div>
           <div className="text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-semibold shrink-0">
             Categoria Kids: Inscrições na hora da prova

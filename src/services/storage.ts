@@ -130,17 +130,21 @@ A 5ª Corrida de Emancipação Política de Lajes Pintadas/RN será realizada no
     • 1º Lugar: R$ 300,00 + Troféu + Medalha
     • 2º Lugar: R$ 200,00 + Troféu + Medalha
     • 3º Lugar: R$ 100,00 + Troféu + Medalha
-2.4. CATEGORIA MASTER +55 ANOS (Masculino e Feminino):
+2.4. CATEGORIA 30 A 39 ANOS (Masculino e Feminino):
+    • 1º ao 3º Lugar: Troféu + Medalha Finisher
+2.5. CATEGORIA 40 A 49 ANOS (Masculino e Feminino):
+    • 1º ao 3º Lugar: Troféu + Medalha Finisher
+2.6. CATEGORIA MASTER +55 ANOS (Masculino e Feminino):
     • 1º Lugar: Troféu + Medalha
     • 2º Lugar: Troféu + Medalha
     • 3º Lugar: Troféu + Medalha
-2.5. CATEGORIA KIDS (Masculino e Feminino):
+2.7. CATEGORIA KIDS (Masculino e Feminino):
     • 1º Lugar: Medalha
     • 2º Lugar: Medalha
     • 3º Lugar: Medalha
     • Observação: A Categoria Kids não terá inscrições online; as inscrições serão realizadas presencialmente na hora da prova.
-2.6. A categoria "Local" (Lajespintadense) é privativa para quem nasceu em Lajes Pintadas/RN ou reside atualmente no município, mediante comprovação documental (Certidão de Nascimento, Título Eleitoral ou Comprovante de Residência).
-2.7. A categoria "PCD" conta com inscrição com 50% de desconto e direito a Atleta-Guia com inscrição e kit 100% gratuitos, mediante apresentação de laudo médico ou CIPTEA na retirada do kit.
+2.8. A categoria "Local" (Lajespintadense) é privativa para quem nasceu em Lajes Pintadas/RN ou reside atualmente no município, mediante comprovação documental (Certidão de Nascimento, Título Eleitoral ou Comprovante de Residência).
+2.9. A categoria "PCD" conta com inscrição com 50% de desconto e direito a Atleta-Guia com inscrição e kit 100% gratuitos, mediante apresentação de laudo médico ou CIPTEA na retirada do kit.
 
 3. DO VALOR E DO KIT DO ATLETA (CAMISAS SOB DEMANDA)
 3.1. O valor da inscrição segue o lote vigente acrescido da taxa de serviço de 10%. Na Categoria PCD, aplica-se desconto de 50%.

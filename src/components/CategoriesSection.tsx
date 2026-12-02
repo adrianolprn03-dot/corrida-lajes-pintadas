@@ -204,10 +204,102 @@ export const CategoriesSection: React.FC<CategoriesSectionProps> = ({ settings }
           </div>
         </div>
 
-        {/* Secondary 2 Categories Grid: MASTER (+55) and KIDS */}
+        {/* Secondary 4 Categories Grid (2x2): 30-39, 40-49, MASTER (+55) and KIDS */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">
           
-          {/* CARD 4: CATEGORIA MASTER (+55) */}
+          {/* CARD 4: CATEGORIA 30 A 39 ANOS */}
+          <div className="p-6 sm:p-8 border border-slate-200 bg-white rounded-xl shadow-sm flex flex-col justify-between hover:bg-slate-50/60 transition">
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <span className="font-sans text-[11px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50 border border-sky-200 px-2.5 py-1 rounded">
+                  Masculino e Feminino • 30 a 39 Anos
+                </span>
+                <Trophy className="w-5 h-5 text-sky-600" />
+              </div>
+
+              <h3 className="font-condensed font-extrabold text-2xl sm:text-3xl uppercase text-slate-900 leading-none">
+                Categoria 30 a 39 Anos
+              </h3>
+
+              <p className="font-sans text-xs text-slate-600 mt-2 leading-relaxed">
+                Premiação por faixa etária destinada aos atletas masculinos e femininos com idade entre 30 e 39 anos na prova oficial de 5 km.
+              </p>
+
+              <div className="mt-5 pt-4 border-t border-slate-200 space-y-2.5">
+                <div className="font-sans text-xs font-bold uppercase tracking-wider text-sky-700 flex items-center gap-1.5">
+                  <Trophy className="w-4 h-4 text-sky-600" />
+                  <span>Premiação (Masculino e Feminino):</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="p-3 bg-sky-50/60 border border-sky-200 rounded-lg text-center">
+                    <span className="block font-extrabold text-xs text-slate-900">1º Lugar</span>
+                    <span className="block text-sky-700 font-bold text-xs mt-1">Troféu</span>
+                  </div>
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-center">
+                    <span className="block font-extrabold text-xs text-slate-900">2º Lugar</span>
+                    <span className="block text-slate-800 font-bold text-xs mt-1">Troféu</span>
+                  </div>
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-center">
+                    <span className="block font-extrabold text-xs text-slate-900">3º Lugar</span>
+                    <span className="block text-slate-800 font-bold text-xs mt-1">Troféu</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-slate-200 text-[11px] font-sans text-slate-600 flex items-center justify-between">
+              <span>Classificação automática pela data de nascimento (30 a 39 anos)</span>
+              <span className="font-bold text-sky-700">+ Medalha Finisher</span>
+            </div>
+          </div>
+
+          {/* CARD 5: CATEGORIA 40 A 49 ANOS */}
+          <div className="p-6 sm:p-8 border border-slate-200 bg-white rounded-xl shadow-sm flex flex-col justify-between hover:bg-slate-50/60 transition">
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <span className="font-sans text-[11px] font-bold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded">
+                  Masculino e Feminino • 40 a 49 Anos
+                </span>
+                <Trophy className="w-5 h-5 text-indigo-600" />
+              </div>
+
+              <h3 className="font-condensed font-extrabold text-2xl sm:text-3xl uppercase text-slate-900 leading-none">
+                Categoria 40 a 49 Anos
+              </h3>
+
+              <p className="font-sans text-xs text-slate-600 mt-2 leading-relaxed">
+                Premiação por faixa etária destinada aos atletas masculinos e femininos com idade entre 40 e 49 anos na prova oficial de 5 km.
+              </p>
+
+              <div className="mt-5 pt-4 border-t border-slate-200 space-y-2.5">
+                <div className="font-sans text-xs font-bold uppercase tracking-wider text-indigo-700 flex items-center gap-1.5">
+                  <Trophy className="w-4 h-4 text-indigo-600" />
+                  <span>Premiação (Masculino e Feminino):</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="p-3 bg-indigo-50/60 border border-indigo-200 rounded-lg text-center">
+                    <span className="block font-extrabold text-xs text-slate-900">1º Lugar</span>
+                    <span className="block text-indigo-700 font-bold text-xs mt-1">Troféu</span>
+                  </div>
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-center">
+                    <span className="block font-extrabold text-xs text-slate-900">2º Lugar</span>
+                    <span className="block text-slate-800 font-bold text-xs mt-1">Troféu</span>
+                  </div>
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-center">
+                    <span className="block font-extrabold text-xs text-slate-900">3º Lugar</span>
+                    <span className="block text-slate-800 font-bold text-xs mt-1">Troféu</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-slate-200 text-[11px] font-sans text-slate-600 flex items-center justify-between">
+              <span>Classificação automática pela data de nascimento (40 a 49 anos)</span>
+              <span className="font-bold text-indigo-700">+ Medalha Finisher</span>
+            </div>
+          </div>
+
+          {/* CARD 6: CATEGORIA MASTER (+55) */}
           <div className="p-6 sm:p-8 border border-slate-200 bg-white rounded-xl shadow-sm flex flex-col justify-between hover:bg-slate-50/60 transition">
             <div>
               <div className="flex items-center justify-between mb-4">
