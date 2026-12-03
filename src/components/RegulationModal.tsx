@@ -90,7 +90,8 @@ export const RegulationModal: React.FC<RegulationModalProps> = ({
 
   const isPlaceholderTerms =
     !settings.termsContent ||
-    settings.termsContent.includes('será homologado e disponibilizado para download integral');
+    settings.termsContent.includes('será homologado e disponibilizado para download integral') ||
+    (!settings.termsContent.includes('30 a 39') && !settings.termsContent.includes('30 A 39'));
   const displayTermsContent = isPlaceholderTerms ? OFFICIAL_REGULATION_FULL_TEXT : settings.termsContent;
 
   return (

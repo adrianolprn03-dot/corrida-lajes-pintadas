@@ -27,7 +27,7 @@ export const ScheduleSection: React.FC = () => {
     {
       time: '18:15',
       title: 'Cerimônia Oficial de Pódios',
-      desc: 'Premiação solene com troféus para Local e Visitante (Masculino e Feminino).',
+      desc: 'Premiação solene com troféus para Visitante, Local, PCD e faixas etárias (30 a 39, 40 a 49 e Master +55), nos naipes Masculino e Feminino.',
     },
     {
       time: '19:15',
