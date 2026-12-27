@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowRight, Clock, ShieldCheck, Ticket, Zap, Award, Download, FileText } from 'lucide-react';
+import { ArrowRight, Clock, ShieldCheck, Ticket, Zap, Award, Download, FileText, Trophy, ExternalLink } from 'lucide-react';
 import { EventSettings } from '../types';
 import { formatCentsToBRL, getActiveBatchLabel, getActiveBasePriceCents } from '../lib/pricing';
+import { OFFICIAL_RESULTS_URL } from '../lib/results';
 
 interface HeroProps {
   settings: EventSettings;
@@ -142,24 +143,43 @@ export const Hero: React.FC<HeroProps> = ({
             </div>
 
             {/* Action CTA Buttons */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
+            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3 pt-2">
               {settings.status === 'OPEN' && !isBatchesExhausted ? (
-                <button
-                  type="button"
-                  onClick={onOpenRegister}
-                  className="px-8 py-4 font-sans font-bold text-base text-white bg-gradient-to-r from-orange-600 via-orange-500 to-amber-600 hover:from-orange-500 hover:to-orange-600 rounded-xl transition transform hover:-translate-y-0.5 active:translate-y-0 flex items-center justify-center gap-2 uppercase tracking-wide shadow-lg shadow-orange-600/25 cursor-pointer"
-                >
-                  <Zap className="w-5 h-5 fill-current" />
-                  <span>Garantir Minha Vaga</span>
-                  <ArrowRight className="w-5 h-5" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={onOpenRegister}
+                    className="px-8 py-4 font-sans font-bold text-base text-white bg-gradient-to-r from-orange-600 via-orange-500 to-amber-600 hover:from-orange-500 hover:to-orange-600 rounded-xl transition transform hover:-translate-y-0.5 active:translate-y-0 flex items-center justify-center gap-2 uppercase tracking-wide shadow-lg shadow-orange-600/25 cursor-pointer"
+                  >
+                    <Zap className="w-5 h-5 fill-current" />
+                    <span>Garantir Minha Vaga</span>
+                    <ArrowRight className="w-5 h-5" />
+                  </button>
+
+                  <a
+                    href={OFFICIAL_RESULTS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Resultados Oficiais (abre em nova aba)"
+                    className="px-6 py-4 font-sans font-bold text-sm text-white bg-slate-950 hover:bg-slate-800 rounded-xl transition shadow-md flex items-center justify-center gap-2 uppercase tracking-wide"
+                  >
+                    <Trophy className="w-4 h-4 text-orange-400" aria-hidden="true" />
+                    <span>Resultados Oficiais</span>
+                    <ExternalLink className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                  </a>
+                </>
               ) : (
-                <button
-                  disabled
-                  className="px-8 py-4 font-sans font-bold text-base text-slate-400 bg-slate-100 rounded-xl cursor-not-allowed flex items-center justify-center gap-2 uppercase"
+                <a
+                  href={OFFICIAL_RESULTS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Acessar Resultados Oficiais da 5ª Corrida (abre em nova aba)"
+                  className="px-8 py-4 font-sans font-bold text-base text-white bg-gradient-to-r from-orange-600 via-orange-500 to-amber-600 hover:from-orange-500 hover:to-orange-600 rounded-xl transition transform hover:-translate-y-0.5 active:translate-y-0 flex items-center justify-center gap-2 uppercase tracking-wide shadow-lg shadow-orange-600/25"
                 >
-                  <span>Inscrições em Breve</span>
-                </button>
+                  <Trophy className="w-5 h-5" aria-hidden="true" />
+                  <span>Resultados Oficiais</span>
+                  <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                </a>
               )}
 
               <button

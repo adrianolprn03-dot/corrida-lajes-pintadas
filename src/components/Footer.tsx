@@ -1,7 +1,8 @@
 import React from 'react';
-import { Shield, Lock, MapPin, Mail, ArrowRight, Ticket, CheckCircle2, Download } from 'lucide-react';
+import { Shield, Lock, MapPin, Mail, ArrowRight, Ticket, CheckCircle2, Download, Trophy, ExternalLink } from 'lucide-react';
 import { EventSettings } from '../types';
 import { formatCentsToBRL, getActiveBatchLabel, getActiveBasePriceCents } from '../lib/pricing';
+import { OFFICIAL_RESULTS_URL } from '../lib/results';
 
 interface FooterProps {
   settings?: EventSettings;
@@ -38,11 +39,22 @@ export const Footer: React.FC<FooterProps> = ({
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full md:w-auto">
+            <a
+              href={OFFICIAL_RESULTS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Ver Resultados Oficiais (abre em nova aba)"
+              className="py-4 px-8 font-sans font-bold text-sm sm:text-base bg-[#070D18] text-white hover:bg-black rounded-[2px] transition flex items-center justify-center gap-2 uppercase tracking-wide shrink-0 shadow-xl"
+            >
+              <Trophy className="w-4 h-4 text-[#FF9D42]" aria-hidden="true" />
+              <span>Ver Resultados Oficiais</span>
+              <ExternalLink className="w-4 h-4" aria-hidden="true" />
+            </a>
             {onOpenRegister && (
               <button
                 type="button"
                 onClick={onOpenRegister}
-                className="py-4 px-8 font-sans font-bold text-sm sm:text-base bg-[#070D18] text-white hover:bg-black rounded-[2px] transition flex items-center justify-center gap-2 uppercase tracking-wide shrink-0 shadow-xl"
+                className="py-4 px-6 font-sans font-bold text-sm sm:text-base bg-white/25 hover:bg-white/35 text-[#070D18] rounded-[2px] transition flex items-center justify-center gap-2 uppercase tracking-wide shrink-0"
               >
                 <span>Inscrever-se Agora</span>
                 <ArrowRight className="w-4 h-4" />
@@ -105,6 +117,19 @@ export const Footer: React.FC<FooterProps> = ({
                 Área do Atleta
               </h4>
               <ul className="space-y-2 text-xs text-white/70">
+                <li>
+                  <a
+                    href={OFFICIAL_RESULTS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Resultados Oficiais (Cronometragem) - abre em nova aba"
+                    className="inline-flex items-center gap-1.5 text-emerald-400 hover:text-emerald-300 transition font-bold"
+                  >
+                    <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Resultados Oficiais (Cronometragem)</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                </li>
                 <li>
                   <button
                     onClick={onOpenAthleteArea}

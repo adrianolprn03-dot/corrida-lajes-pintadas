@@ -45,8 +45,11 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       target: 'es2020',
+      sourcemap: false,
+      reportCompressedSize: false,
       chunkSizeWarningLimit: 1000,
       rollupOptions: {
+        maxParallelFileOps: 2,
         output: {
           manualChunks(id) {
             if (id.includes('node_modules/xlsx')) {

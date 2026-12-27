@@ -9,6 +9,7 @@ import { FaqSection } from './components/FaqSection';
 import { Footer } from './components/Footer';
 import { StickyBar } from './components/StickyBar';
 import { FloatingWhatsApp } from './components/FloatingWhatsApp';
+import { ResultsTopBanner, ResultsSection } from './components/ResultsSection';
 
 // Lazy-loaded on demand to ensure an ultra-light public landing page
 const RegistrationModal = lazy(() =>
@@ -192,6 +193,9 @@ export default function App() {
         </div>
       )}
 
+      {/* Results Announcement Top Banner */}
+      <ResultsTopBanner />
+
       {/* Institutional Header */}
       <Header
         settings={settings}
@@ -212,6 +216,9 @@ export default function App() {
           onOpenRegulation={() => handleOpenRegulation('terms')}
           availableCapacity={metrics?.availableCapacity}
         />
+
+        {/* Official Race Results Section */}
+        <ResultsSection />
 
         {/* Orange Shirt Presentation & Live Stock */}
         <ShirtShowcase 
